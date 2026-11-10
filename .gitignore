@@ -1,5 +1,11 @@
 # Secrets
 .env
+.env.*
+!.env.example
+# Put any cloud key in secrets/ (e.g. the GCP service account JSON)
+secrets/
+*service-account*.json
+*-key.json
 
 # Local data downloads (the pipeline fetches data from the API)
 data/
@@ -12,6 +18,16 @@ __pycache__/
 .venv/
 venv/
 .ipynb_checkpoints/
+
+# dbt (profiles.yml is committed, but must read credentials from env vars)
+dbt/target/
+dbt/logs/
+dbt_packages/
+
+# Spark
+spark-warehouse/
+metastore_db/
+derby.log
 
 # Logs and OS files
 *.log

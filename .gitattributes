@@ -1,0 +1,10 @@
+# Keep Linux line endings so scripts run correctly inside Docker containers,
+# even when files are edited on Windows.
+* text=auto eol=lf
+
+# Binary files: never touch line endings
+*.png binary
+*.jpg binary
+*.pdf binary
+*.xlsx binary
+*.pbix binary
