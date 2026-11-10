@@ -7,7 +7,7 @@ An end-to-end data pipeline over the [USGS earthquake catalog](https://earthquak
 2. How does the share of shallow, intermediate and deep earthquakes differ across regions and magnitude bands?
 3. Which regions changed the most in magnitude 4.5+ activity between 2024 and 2025, and which months show unusual spikes?
 
-The full proposal is in [`docs/`](docs/); column definitions are in [`docs/data_dictionary.md`](docs/data_dictionary.md).
+The full proposal is in [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf); column definitions are in [`docs/data_dictionary.md`](docs/data_dictionary.md).
 
 ## Architecture
 
