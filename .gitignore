@@ -1,0 +1,19 @@
+# Secrets
+.env
+
+# Local data downloads (the pipeline fetches data from the API)
+data/
+*.csv
+*.xlsx
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+.ipynb_checkpoints/
+
+# Logs and OS files
+*.log
+.DS_Store
+Thumbs.db
