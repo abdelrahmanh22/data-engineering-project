@@ -1,0 +1,11 @@
+# Keep secrets and large files out of Docker images.
+.env
+.env.*
+secrets/
+.git/
+data/
+logs/
+docs/
+**/__pycache__/
+*.csv
+*.xlsx
