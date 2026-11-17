@@ -1,5 +1,6 @@
-# Phase 1 environment: PostgreSQL + pgAdmin.
+# PostgreSQL + pgAdmin (Phase 1) and the ingestion job (Phase 2).
 # Start:  docker compose up -d      Stop: docker compose down
+# Load data: docker compose run --rm ingest
 # Values like ${POSTGRES_USER} are read from the .env file in this folder.
 
 services:
@@ -41,7 +42,31 @@ services:
       postgres:
         condition: service_healthy         # wait until Postgres is ready
 
-volumes:                                   # survive "docker compose down"; "down -v" deletes them
+  ingest:                                  # Phase 2: pulls USGS data into raw_data.earthquakes
+    build:
+      context: .                           # repo root, so the image can copy scripts/ and sql/
+      dockerfile: scripts/Dockerfile
+    image: eq_ingest
+    profiles: ["jobs"]                     # a one-off job: NOT started by "docker compose up -d";
+                                           # run it with "docker compose run --rm ingest"
+    environment:
+      PGHOST: postgres                     # the database's service name on the pipeline network
+      PGPORT: 5432                         # port inside the network (not POSTGRES_PORT, which is the laptop port)
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      INGEST_START: ${INGEST_START:-2024-01}   # first month to load
+      INGEST_END: ${INGEST_END:-2025-12}       # last month to load (included)
+      MIN_MAGNITUDE: ${MIN_MAGNITUDE:-2.5}
+    volumes:
+      - ./logs:/app/logs                   # one log file per run appears in logs/ on the laptop
+    networks:
+      - pipeline
+    depends_on:
+      postgres:
+        condition: service_healthy         # start (if needed) and wait for Postgres first
+
+volumes:                                  # survive "docker compose down"; "down -v" deletes them
   pgdata:
   pgadmin_data:
 

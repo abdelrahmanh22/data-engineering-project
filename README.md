@@ -16,15 +16,22 @@ The full proposal is in [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf); 
 ## Repository structure
 
 ```
-├── docs/              # proposal, architecture diagram, data dictionary
-├── scripts/           # ingestion and cleaning code (Phase 2+)
-├── sql/               # schemas (DDL), quality checks, views
+├── docs/              # proposal, architecture diagram, data dictionary, phase notes
+├── scripts/           # ingest.py, its Dockerfile and requirements (cleaning code from Phase 3)
+├── sql/               # 01_raw_schema.sql, 02_raw_profiling.sql (star schema, checks, views later)
 ├── flows/             # Kestra YAML flows (Phase 5)
+├── logs/              # ingestion run logs (created on the first run, git-ignored)
 ├── docker-compose.yml
+├── .dockerignore
 ├── .env.example
 ├── .gitignore
 └── README.md
 ```
+
+| Phase | Status | Notes |
+|---|---|---|
+| 1. Proposal & setup | Done | [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf) |
+| 2. Ingestion | Done | [`docs/PHASE2_INGESTION.md`](docs/PHASE2_INGESTION.md) |
 
 ## Run it
 
@@ -49,6 +56,31 @@ The full proposal is in [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf); 
 
    Use `postgres`, not `localhost`: pgAdmin runs in its own container, where `localhost` means the pgAdmin container itself. Containers on the same Docker network reach each other by service name.
 
+## Load the data (Phase 2)
+
+The ingestion script runs in its own container (service `ingest`). It is a one-off job, so `docker compose up -d` does not start it; run it yourself:
+
+```bash
+docker compose run --rm ingest
+```
+
+The first run builds the image, then loads all 24 months (2024-01 to 2025-12, magnitude 2.5+, about 54,000 rows, under a minute). To load other months:
+
+```bash
+docker compose run --rm ingest --start 2025-07 --end 2025-07
+```
+
+`--rm` deletes the finished container; the data stays in PostgreSQL. After changing `scripts/ingest.py`, rebuild with `docker compose build ingest`.
+
+Check the result in pgAdmin (Query Tool on the `earthquakes` database):
+
+```sql
+SELECT count(*) FROM raw_data.earthquakes;                       -- rows loaded
+SELECT * FROM raw_data.ingestion_log ORDER BY log_id DESC;       -- one row per month requested
+```
+
+The raw table is append-only: each run adds a new copy of every event it loads, tagged with its own `run_id`. The full data profile is in [`sql/02_raw_profiling.sql`](sql/02_raw_profiling.sql); design and findings are in [`docs/PHASE2_INGESTION.md`](docs/PHASE2_INGESTION.md).
+
 ## Stop it
 
 ```bash
@@ -63,6 +95,8 @@ docker compose down -v     # stops containers AND deletes all data
 | `port is already allocated` on 5432 | A local PostgreSQL is running. Stop it, or set `POSTGRES_PORT=5433` in `.env` |
 | pgAdmin cannot connect | Host name must be `postgres`, not `localhost` |
 | pgAdmin login fails after changing `.env` | The first login is stored in the volume; run `docker compose down -v` and start again |
+| `could not translate host name "postgres"` when running `python scripts/ingest.py` | Run it through Docker (`docker compose run --rm ingest`); the name `postgres` only exists on the Docker network |
+| Ingestion stops with `FAILED` | Read the error line and `raw_data.ingestion_log.error_message`; months loaded before it are kept, so re-run only the missing months with `--start` / `--end` |
 
 ## Team
 
