@@ -1,6 +1,6 @@
-# PostgreSQL + pgAdmin (Phase 1) and the ingestion job (Phase 2).
+# PostgreSQL + pgAdmin (Phase 1), ingestion (Phase 2) and cleaning/loading (Phase 3).
 # Start:  docker compose up -d      Stop: docker compose down
-# Load data: docker compose run --rm ingest
+# Load data: docker compose run --rm ingest     Clean + load star schema: docker compose run --rm transform
 # Values like ${POSTGRES_USER} are read from the .env file in this folder.
 
 services:
@@ -46,7 +46,7 @@ services:
     build:
       context: .                           # repo root, so the image can copy scripts/ and sql/
       dockerfile: scripts/Dockerfile
-    image: eq_ingest
+    image: eq_pipeline                     # same image as "transform"; only the script differs
     profiles: ["jobs"]                     # a one-off job: NOT started by "docker compose up -d";
                                            # run it with "docker compose run --rm ingest"
     environment:
@@ -66,7 +66,28 @@ services:
       postgres:
         condition: service_healthy         # start (if needed) and wait for Postgres first
 
-volumes:                                  # survive "docker compose down"; "down -v" deletes them
+  transform:                               # Phase 3: clean raw data, check it, load the star schema
+    build:
+      context: .
+      dockerfile: scripts/Dockerfile
+    image: eq_pipeline
+    entrypoint: ["python", "transform.py"] # same image as ingest, different script
+    profiles: ["jobs"]                     # a one-off job: run it with "docker compose run --rm transform"
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - ./logs:/app/logs                   # one log file per run appears in logs/ on the laptop
+    networks:
+      - pipeline
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+volumes:                                 # survive "docker compose down"; "down -v" deletes them
   pgdata:
   pgadmin_data:
 
