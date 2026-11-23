@@ -17,10 +17,13 @@ The full proposal is in [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf); 
 
 ```
 ├── docs/              # proposal, architecture diagram, data dictionary, phase notes
-├── scripts/           # ingest.py, its Dockerfile and requirements (cleaning code from Phase 3)
-├── sql/               # 01_raw_schema.sql, 02_raw_profiling.sql (star schema, checks, views later)
+├── scripts/           # ingest.py (Phase 2); transform.py, cleaning.py, quality.py (Phase 3); Dockerfile
+├── sql/               # 01-02 raw layer, 03-05 star schema / views / JOIN queries, quality_checks.sql
+│   └── tests/         # bad-data scenarios for the quality checks
+├── tests/             # pytest unit tests for the cleaning rules and checks
 ├── flows/             # Kestra YAML flows (Phase 5)
-├── logs/              # ingestion run logs (created on the first run, git-ignored)
+├── logs/              # run logs (created on the first run, git-ignored)
+├── DATA_QUALITY.md    # every quality rule, threshold, failure behaviour and test log
 ├── docker-compose.yml
 ├── .dockerignore
 ├── .env.example
@@ -32,6 +35,7 @@ The full proposal is in [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf); 
 |---|---|---|
 | 1. Proposal & setup | Done | [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf) |
 | 2. Ingestion | Done | [`docs/PHASE2_INGESTION.md`](docs/PHASE2_INGESTION.md) |
+| 3. Cleaning, modeling & data quality | Done | [`docs/phase3_notes.md`](docs/phase3_notes.md), [`DATA_QUALITY.md`](DATA_QUALITY.md) |
 
 ## Run it
 
@@ -81,6 +85,36 @@ SELECT * FROM raw_data.ingestion_log ORDER BY log_id DESC;       -- one row per 
 
 The raw table is append-only: each run adds a new copy of every event it loads, tagged with its own `run_id`. The full data profile is in [`sql/02_raw_profiling.sql`](sql/02_raw_profiling.sql); design and findings are in [`docs/PHASE2_INGESTION.md`](docs/PHASE2_INGESTION.md).
 
+## Clean and load (Phase 3)
+
+The `transform` job reads the raw layer, cleans it, checks it, and loads the star schema in the `analytics` schema (`fact_earthquake` + `dim_date`, `dim_region`, `dim_mag_type`, `dim_network`) and three views:
+
+```bash
+docker compose run --rm transform
+```
+
+It ends with `finished: raw … rows -> clean 54023 rows` (exit code 0). If any data quality check fails it prints `PIPELINE STOPPED` and exits with code 1; nothing bad is loaded. Running it again replaces the tables with the same result (no duplicates). Only the post-load checks:
+
+```bash
+docker compose run --rm transform --checks-only
+```
+
+Check the result in pgAdmin:
+
+```sql
+SELECT count(*) FROM analytics.fact_earthquake;                                   -- clean earthquakes
+SELECT * FROM analytics.cleaning_log ORDER BY log_id DESC LIMIT 7;                -- rows before/after each rule
+SELECT * FROM analytics.vw_region_strength ORDER BY quakes_m45_plus DESC;         -- question 1
+```
+
+Open and run [`sql/quality_checks.sql`](sql/quality_checks.sql) to see every post-load check, and [`sql/05_analysis_queries.sql`](sql/05_analysis_queries.sql) for the JOIN queries. Test the checks with bad data using the files in [`sql/tests/`](sql/tests) (steps in each file). Cleaning rules, schema and results: [`docs/phase3_notes.md`](docs/phase3_notes.md); quality rules and logs: [`DATA_QUALITY.md`](DATA_QUALITY.md).
+
+After changing a script, rebuild the image: `docker compose build transform`. Unit tests:
+
+```bash
+docker compose run --rm -v ./tests:/app/tests --entrypoint python transform -m pytest tests -q
+```
+
 ## Stop it
 
 ```bash
@@ -96,6 +130,7 @@ docker compose down -v     # stops containers AND deletes all data
 | pgAdmin cannot connect | Host name must be `postgres`, not `localhost` |
 | pgAdmin login fails after changing `.env` | The first login is stored in the volume; run `docker compose down -v` and start again |
 | `could not translate host name "postgres"` when running `python scripts/ingest.py` | Run it through Docker (`docker compose run --rm ingest`); the name `postgres` only exists on the Docker network |
+| Transform prints `PIPELINE STOPPED` | A quality check failed: the ERROR lines above it name the check, its threshold and the actual value; see [`DATA_QUALITY.md`](DATA_QUALITY.md). If you ran a file from `sql/tests/`, run its undo step |
 | Ingestion stops with `FAILED` | Read the error line and `raw_data.ingestion_log.error_message`; months loaded before it are kept, so re-run only the missing months with `--start` / `--end` |
 
 ## Team
