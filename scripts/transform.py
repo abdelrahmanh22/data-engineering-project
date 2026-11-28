@@ -1,19 +1,21 @@
 """Phase 3 pipeline: raw_data.earthquakes -> clean -> checks -> star schema -> checks.
 
-What one run does:
-  1. Creates the analytics tables and views if they are missing (sql/03 and sql/04).
-  2. Reads every row of raw_data.earthquakes (the raw layer is only read, never changed).
-  3. Applies the cleaning rules in cleaning.py, logging rows before/after each rule.
-  4. Runs the pre-load checks in quality.py. Any failure: log it and stop (exit code 1),
-     nothing is written.
-  5. In ONE transaction: empties the star schema tables, loads the dimensions and the fact
-     table, then runs the post-load checks in sql/quality_checks.sql. Any failure: roll back
-     (the previous good data stays), log it and stop (exit code 1). All passed: commit.
+Three steps (Kestra runs each as its own task; without --step both clean and load run):
+  clean   1. Creates the analytics tables and views if they are missing (sql/03 and sql/04).
+          2. Reads every row of raw_data.earthquakes (the raw layer is only read, never changed).
+          3. Applies the cleaning rules in cleaning.py, logging rows before/after each rule.
+          4. Runs the pre-load checks in quality.py. Any failure: log it and stop (exit code 1),
+             nothing is written. All passed: replaces analytics.stg_earthquake (staging).
+  load    5. In ONE transaction: empties the star schema tables, loads the dimensions and the
+             fact table from staging, then runs the post-load checks in sql/quality_checks.sql.
+             Any failure: roll back (the previous good data stays), log it and stop (exit 1).
+  checks  6. Runs sql/quality_checks.sql again on the committed tables (read only).
 
 Running it twice gives the same result (full reload), so it never creates duplicates.
 
 Run inside Docker (see README):  docker compose run --rm transform
-Only the post-load checks:       docker compose run --rm transform --checks-only
+One step:                        docker compose run --rm transform --step clean
+Only the post-load checks:       docker compose run --rm transform --step checks
 """
 
 from __future__ import annotations
@@ -224,24 +226,111 @@ def setup_logging(run_id: str) -> Path:
     log_file = LOG_DIR / f"transform_{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_{run_id[:8]}.log"
     formatter = logging.Formatter("%(asctime)s UTC | %(levelname)-7s | %(message)s", "%Y-%m-%d %H:%M:%S")
     formatter.converter = time.gmtime
-    handlers = [logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")]
+    # INFO goes to stdout, WARNING/ERROR to stderr: Kestra shows stderr lines as warnings/errors.
+    to_stdout = logging.StreamHandler(sys.stdout)
+    to_stdout.addFilter(lambda record: record.levelno < logging.WARNING)
+    to_stderr = logging.StreamHandler(sys.stderr)
+    to_stderr.setLevel(logging.WARNING)
+    handlers = [to_stdout, to_stderr, logging.FileHandler(log_file, encoding="utf-8")]
     for handler in handlers:
         handler.setFormatter(formatter)
     logging.basicConfig(level=logging.INFO, handlers=handlers)
     return log_file
 
 
+STAGING_COLUMNS = [
+    "event_id", "event_time", "latitude", "longitude", "depth_km", "magnitude", "mag_type",
+    "network", "status", "place", "region_name", "region_type", "depth_class", "mag_band",
+    "mag_error", "depth_error", "horizontal_error", "usgs_updated_at",
+]
+
+
+def step_clean(conn, run_id: str) -> None:
+    """Step 'clean': raw -> cleaning rules -> pre-load checks -> analytics.stg_earthquake.
+
+    The staging table is replaced (TRUNCATE + INSERT in one transaction) only when every
+    pre-load check passes; on failure nothing is written and the step exits with code 1.
+    """
+    raw = read_raw(conn)
+    log.info("read raw_data.earthquakes: %d rows, %d distinct ids",
+             len(raw), raw["id"].nunique() if "id" in raw else 0)
+
+    pre = quality.check_raw_input(raw)
+    if not all(r.passed for r in pre):
+        save_quality_log(conn, run_id, "pre-load", pre)
+        log_checks(pre, "pre-load")
+        raise QualityCheckFailed("raw input is incomplete")
+
+    clean_df, steps = clean(raw)
+    with conn, conn.cursor() as cur:
+        execute_values(cur, "INSERT INTO analytics.cleaning_log (run_id, step, rule, rows_before, "
+                            "rows_after, rows_affected, note) VALUES %s",
+                       [(run_id, s["step"], s["rule"], s["rows_before"], s["rows_after"],
+                         s["rows_affected"], s["note"][:1000]) for s in steps])
+
+    pre += quality.check_clean_frame(clean_df)
+    save_quality_log(conn, run_id, "pre-load", pre)
+    if not log_checks(pre, "pre-load"):
+        raise QualityCheckFailed("pre-load checks failed: nothing was loaded")
+
+    with conn, conn.cursor() as cur:
+        cur.execute("TRUNCATE analytics.stg_earthquake")
+        execute_values(cur, f"INSERT INTO analytics.stg_earthquake ({', '.join(STAGING_COLUMNS)}) VALUES %s",
+                       to_db_rows(clean_df[STAGING_COLUMNS]), page_size=2000)
+    log.info("staged %d clean rows in analytics.stg_earthquake", len(clean_df))
+
+
+def read_staging(conn) -> pd.DataFrame:
+    """Read the staged clean rows back with the types the star schema needs."""
+    with conn.cursor() as cur:
+        cur.execute(f"SELECT {', '.join(STAGING_COLUMNS)} FROM analytics.stg_earthquake ORDER BY event_id")
+        rows = cur.fetchall()
+    conn.commit()
+    df = pd.DataFrame(rows, columns=STAGING_COLUMNS)
+    for column in ("event_time", "usgs_updated_at"):
+        df[column] = pd.to_datetime(df[column], utc=True)
+    for column in ("latitude", "longitude", "depth_km", "magnitude", "mag_error", "depth_error", "horizontal_error"):
+        df[column] = pd.to_numeric(df[column])
+    return df
+
+
+def step_load(conn, run_id: str) -> tuple[int, int, int]:
+    """Step 'load': staging -> star schema in ONE transaction, post-load checks before commit."""
+    clean_df = read_staging(conn)
+    if clean_df.empty:
+        raise QualityCheckFailed("analytics.stg_earthquake is empty: run the clean step first")
+    dims = build_dimensions(clean_df)
+    fact = build_fact(clean_df, dims)
+    post = load_and_check(conn, dims, fact)
+    save_quality_log(conn, run_id, "post-load", post)
+    if not log_checks(post, "post-load"):
+        raise QualityCheckFailed("post-load checks failed: load rolled back")
+    return len(fact), len(dims["dim_region"]), len(dims["dim_date"])
+
+
+def step_checks(conn, run_id: str) -> None:
+    """Step 'checks': run sql/quality_checks.sql on the committed tables (read only)."""
+    with conn.cursor() as cur:
+        results = run_post_load_checks(cur)
+    conn.rollback()
+    save_quality_log(conn, run_id, "post-load", results)
+    if not log_checks(results, "post-load"):
+        raise QualityCheckFailed("post-load checks failed")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Clean raw earthquakes and load the star schema")
-    parser.add_argument("--checks-only", action="store_true",
-                        help="only run the post-load SQL checks on the tables as they are now")
+    parser.add_argument("--step", choices=["all", "clean", "load", "checks"], default="all",
+                        help="all (default) = clean + load; clean, load and checks run one step "
+                             "(the Kestra flow runs them as separate tasks)")
+    parser.add_argument("--checks-only", action="store_true", help="same as --step checks")
     args = parser.parse_args(argv)
+    step = "checks" if args.checks_only else args.step
 
     run_id = str(uuid.uuid4())
     log_file = setup_logging(run_id)
     started = time.perf_counter()
-    log.info("run %s started (%s), log file %s", run_id,
-             "post-load checks only" if args.checks_only else "full transform", log_file.name)
+    log.info("run %s started (step: %s), log file %s", run_id, step, log_file.name)
 
     conn = connect()
     try:
@@ -250,49 +339,18 @@ def main(argv: list[str] | None = None) -> int:
             run_sql_file(cur, "04_analytics_views.sql")
         log.info("analytics schema and views ready")
 
-        if args.checks_only:
-            with conn.cursor() as cur:
-                results = run_post_load_checks(cur)
-            conn.rollback()
-            save_quality_log(conn, run_id, "post-load", results)
-            if not log_checks(results, "post-load"):
-                raise QualityCheckFailed("post-load checks failed")
+        if step == "checks":
+            step_checks(conn, run_id)
             log.info("run %s finished: all post-load checks passed", run_id)
             return 0
-
-        raw = read_raw(conn)
-        log.info("read raw_data.earthquakes: %d rows, %d distinct ids, %d ingestion runs",
-                 len(raw), raw["id"].nunique() if "id" in raw else 0,
-                 raw["run_id"].nunique() if "run_id" in raw else 0)
-
-        pre = quality.check_raw_input(raw)
-        if not all(r.passed for r in pre):
-            save_quality_log(conn, run_id, "pre-load", pre)
-            log_checks(pre, "pre-load")
-            raise QualityCheckFailed("raw input is incomplete")
-
-        clean_df, steps = clean(raw)
-        with conn, conn.cursor() as cur:
-            execute_values(cur, "INSERT INTO analytics.cleaning_log (run_id, step, rule, rows_before, "
-                                "rows_after, rows_affected, note) VALUES %s",
-                           [(run_id, s["step"], s["rule"], s["rows_before"], s["rows_after"],
-                             s["rows_affected"], s["note"][:1000]) for s in steps])
-
-        pre += quality.check_clean_frame(clean_df)
-        save_quality_log(conn, run_id, "pre-load", pre)
-        if not log_checks(pre, "pre-load"):
-            raise QualityCheckFailed("pre-load checks failed: nothing was loaded")
-
-        dims = build_dimensions(clean_df)
-        fact = build_fact(clean_df, dims)
-        post = load_and_check(conn, dims, fact)
-        save_quality_log(conn, run_id, "post-load", post)
-        if not log_checks(post, "post-load"):
-            raise QualityCheckFailed("post-load checks failed: load rolled back")
-
-        log.info("run %s finished: raw %d rows -> clean %d rows (%d regions, %d days) in %.1f s",
-                 run_id, len(raw), len(fact), len(dims["dim_region"]), len(dims["dim_date"]),
-                 time.perf_counter() - started)
+        if step in ("all", "clean"):
+            step_clean(conn, run_id)
+        if step in ("all", "load"):
+            rows, regions, days = step_load(conn, run_id)
+            log.info("run %s finished: clean %d rows loaded (%d regions, %d days) in %.1f s",
+                     run_id, rows, regions, days, time.perf_counter() - started)
+        else:
+            log.info("run %s finished: clean step done in %.1f s", run_id, time.perf_counter() - started)
         return 0
 
     except QualityCheckFailed as exc:

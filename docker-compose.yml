@@ -1,6 +1,8 @@
-# PostgreSQL + pgAdmin (Phase 1), ingestion (Phase 2) and cleaning/loading (Phase 3).
-# Start:  docker compose up -d      Stop: docker compose down
-# Load data: docker compose run --rm ingest     Clean + load star schema: docker compose run --rm transform
+# Earthquake data pipeline: PostgreSQL + pgAdmin (Phase 1), ingestion (Phase 2),
+# cleaning/loading (Phase 3) and Kestra orchestration (Phase 4).
+# Start everything:  docker compose up -d        Stop: docker compose down
+# Kestra UI:         http://localhost:8080        pgAdmin: http://localhost:5050
+# Run a step by hand: docker compose run --rm ingest    /    docker compose run --rm transform
 # Values like ${POSTGRES_USER} are read from the .env file in this folder.
 
 services:
@@ -41,6 +43,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy         # wait until Postgres is ready
+
+  # ---------------------------------------------------------------- pipeline jobs (Phases 2-3)
 
   ingest:                                  # Phase 2: pulls USGS data into raw_data.earthquakes
     build:
@@ -87,9 +91,93 @@ services:
       postgres:
         condition: service_healthy
 
-volumes:                                 # survive "docker compose down"; "down -v" deletes them
+  pipeline-image:                          # builds the eq_pipeline image on "docker compose up -d",
+    build:                                 # because Kestra starts that image for every pipeline step
+      context: .
+      dockerfile: scripts/Dockerfile
+    image: eq_pipeline
+    entrypoint: ["python", "-c", "print('eq_pipeline image ready')"]
+    restart: "no"                          # prints one line and exits
+
+  # ---------------------------------------------------------------- orchestration (Phase 4)
+
+  kestra-postgres:                         # Kestra's own database (flows, executions, logs);
+    image: postgres:16                     # kept apart from our data so a Kestra reset never touches it
+    container_name: eq_kestra_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: kestra
+      POSTGRES_PASSWORD: ${KESTRA_DB_PASSWORD}
+      POSTGRES_DB: kestra
+    volumes:
+      - kestra_pgdata:/var/lib/postgresql/data
+    networks:
+      - pipeline
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kestra -d kestra"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  kestra:                                  # the orchestrator: runs flows/main_pipeline.yaml
+    build: ./kestra                        # slim Kestra 2.0.13 + the docker and postgres plugins
+    image: eq_kestra:v2.0.13
+    container_name: eq_kestra
+    restart: unless-stopped
+    user: "root"                           # needed to use the Docker socket (Kestra's own dev setup)
+    command: server standalone --flow-path /app/flows --no-tutorials
+    ports:
+      - "${KESTRA_PORT:-8080}:8080"        # open http://localhost:8080
+    volumes:
+      - ./flows:/app/flows:ro              # flows/*.yaml are loaded when Kestra starts
+      - kestra_storage:/app/storage        # task outputs and files
+      - /var/run/docker.sock:/var/run/docker.sock   # lets Kestra start our eq_pipeline containers
+      - /tmp/kestra-wd:/tmp/kestra-wd      # working directory shared with task containers
+    environment:
+      JAVA_OPTS: "-Xms256m -Xmx1024m"      # keeps Kestra inside Docker Desktop's memory limit
+      ENV_POSTGRES_USER: ${POSTGRES_USER}  # ENV_ variables are readable in flows as {{ envs.postgres_user }}
+      ENV_POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      ENV_POSTGRES_DB: ${POSTGRES_DB}
+      KESTRA_CONFIGURATION: |
+        datasources:
+          postgres:
+            url: jdbc:postgresql://kestra-postgres:5432/kestra
+            driverClassName: org.postgresql.Driver
+            username: kestra
+            password: ${KESTRA_DB_PASSWORD}
+        kestra:
+          server:
+            basic-auth:
+              username: ${KESTRA_USER}
+              password: ${KESTRA_PASSWORD}
+          repository:
+            type: postgres
+          queue:
+            type: postgres
+          storage:
+            type: local
+            local:
+              base-path: /app/storage
+          tasks:
+            tmp-dir:
+              path: /tmp/kestra-wd/tmp
+          url: http://localhost:8080/
+    networks:
+      - pipeline
+    depends_on:
+      kestra-postgres:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+      pipeline-image:
+        condition: service_completed_successfully
+
+volumes:                                   # survive "docker compose down"; "down -v" deletes them
   pgdata:
   pgadmin_data:
+  kestra_pgdata:
+  kestra_storage:
 
 networks:                                  # containers on this network reach each other by service name
   pipeline:
+    name: eq_pipeline                      # fixed name: Kestra starts task containers on this network

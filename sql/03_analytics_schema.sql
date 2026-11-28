@@ -81,6 +81,32 @@ CREATE INDEX IF NOT EXISTS ix_fact_network    ON analytics.fact_earthquake (netw
 CREATE INDEX IF NOT EXISTS ix_fact_event_time ON analytics.fact_earthquake (event_time);
 CREATE INDEX IF NOT EXISTS ix_fact_magnitude  ON analytics.fact_earthquake (magnitude);
 
+-- ---------------------------------------------------------------- staging (Phase 4)
+
+-- Cleaned rows that passed the pre-load checks, written by the "clean" step and read by the
+-- "load" step. Replaced as a whole on every run (TRUNCATE + INSERT), so it never holds duplicates.
+CREATE TABLE IF NOT EXISTS analytics.stg_earthquake (
+    event_id          text              PRIMARY KEY,
+    event_time        timestamptz       NOT NULL,
+    latitude          double precision  NOT NULL,
+    longitude         double precision  NOT NULL,
+    depth_km          double precision  NOT NULL,
+    magnitude         double precision  NOT NULL,
+    mag_type          text              NOT NULL,
+    network           text              NOT NULL,
+    status            text              NOT NULL,
+    place             text              NOT NULL,
+    region_name       text              NOT NULL,
+    region_type       text              NOT NULL,
+    depth_class       text              NOT NULL,
+    mag_band          text              NOT NULL,
+    mag_error         double precision,
+    depth_error       double precision,
+    horizontal_error  double precision,
+    usgs_updated_at   timestamptz       NOT NULL,
+    staged_at         timestamptz       NOT NULL DEFAULT now()
+);
+
 -- ---------------------------------------------------------------- pipeline logs
 
 -- One row per cleaning rule per run: how many rows each rule touched.

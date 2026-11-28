@@ -1,5 +1,7 @@
 # Phase 2: Ingestion, Raw Storage and Containerization
 
+> **Updated in Phase 4:** the raw table is no longer append-only. Ingestion now UPSERTs on `id` (one row per USGS event, replaced only by a newer version) so that re-runs never duplicate rows; see [`phase4_notes.md`](phase4_notes.md#3-idempotency-why-re-runs-never-duplicate-rows). The numbers below describe the Phase 2 load of 17 Nov 2026.
+
 A Python script in its own Docker container pulls the USGS earthquake catalog one month at a time and stores every row, untouched, in `raw_data.earthquakes` in PostgreSQL. Every API call is logged to the console, to a log file and to the table `raw_data.ingestion_log`.
 
 | | |

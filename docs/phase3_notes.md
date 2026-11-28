@@ -1,5 +1,7 @@
 # Phase 3: Cleaning, Relational Modeling and Loading
 
+> **Updated in Phase 4:** the transform now runs as three steps (`--step clean`, `load`, `checks`) with a staging table between clean and load, and the raw table holds one row per event (UPSERT), so rule 1 normally removes 0 rows. See [`phase4_notes.md`](phase4_notes.md). The counts below are from the run of 23 Nov 2026, when raw still held two copies of every event.
+
 A Python job in its own container (`transform`) reads the raw layer, cleans it with pandas, checks it, and loads a star schema in the `analytics` schema of PostgreSQL. Data quality checks run before and after the load; any failure stops the pipeline. The checks are documented in [`DATA_QUALITY.md`](../DATA_QUALITY.md).
 
 | | |
