@@ -1,4 +1,4 @@
-"""Phase 2 ingestion: USGS earthquake catalog API -> raw_data.earthquakes in PostgreSQL.
+"""Ingestion (Phase 2, idempotent since Phase 4): USGS API -> raw_data.earthquakes in PostgreSQL.
 
 What one run does:
   1. Creates the raw tables if they do not exist yet (sql/01_raw_schema.sql).
@@ -6,9 +6,12 @@ What one run does:
        a. asks the API how many events the month has (/count),
        b. downloads the month as CSV (/query), retrying on temporary errors,
        c. checks the CSV has the 22 expected columns,
-       d. inserts every row untouched into raw_data.earthquakes and writes one audit row
-          into raw_data.ingestion_log, both in the same transaction.
+       d. UPSERTs every row untouched into raw_data.earthquakes (one row per event id; a row is
+          replaced only by a newer USGS version) and writes one audit row into
+          raw_data.ingestion_log, both in the same transaction.
   3. Stops at the first month that fails (earlier months stay loaded) and exits with code 1.
+
+Running it twice on the same months gives the same table: no duplicate events.
 
 Why one month at a time: the API returns at most 20,000 events per request, and our busiest
 month (July 2025) has about 4,200 events at magnitude 2.5+.
@@ -190,12 +193,47 @@ def apply_raw_schema(conn: psycopg2.extensions.connection) -> None:
     log.info("raw schema ready (%s)", SCHEMA_FILE.name)
 
 
-def insert_rows(cur, rows: list[list[str]], source_url: str, run_id: str) -> int:
-    """Insert rows untouched; an empty CSV field becomes NULL. Returns rows inserted."""
-    values = [[value if value != "" else None for value in row] + [source_url, run_id] for row in rows]
-    columns = ", ".join(DB_COLUMNS + ["source_url", "run_id"])
-    execute_values(cur, f"INSERT INTO raw_data.earthquakes ({columns}) VALUES %s", values, page_size=1000)
-    return len(values)
+ID_INDEX = EXPECTED_COLUMNS.index("id")
+UPDATED_INDEX = EXPECTED_COLUMNS.index("updated")
+
+# UPSERT: a new id is inserted; an existing id is replaced only when USGS sends a newer
+# "updated" time, so re-running a month never creates a second copy of an event.
+# The CASE makes PostgreSQL check that both values are valid timestamps before comparing them.
+UPSERT_SQL = """
+INSERT INTO raw_data.earthquakes ({columns}) VALUES %s
+ON CONFLICT (id) DO UPDATE SET {updates}, ingested_at = now()
+WHERE CASE
+        WHEN NOT pg_input_is_valid(EXCLUDED.updated, 'timestamptz') THEN false
+        WHEN raw_data.earthquakes.updated IS NULL
+          OR NOT pg_input_is_valid(raw_data.earthquakes.updated, 'timestamptz') THEN true
+        ELSE EXCLUDED.updated::timestamptz > raw_data.earthquakes.updated::timestamptz
+      END
+RETURNING (xmax = 0) AS is_new
+"""
+
+
+def upsert_rows(cur, rows: list[list[str]], source_url: str, run_id: str) -> tuple[int, int]:
+    """Write rows untouched (an empty CSV field becomes NULL) with INSERT ... ON CONFLICT.
+
+    Returns (new rows, updated rows). Rows whose stored version is already current are
+    skipped and not counted. If the same id appears twice in one download, only the copy
+    with the latest "updated" is sent (one statement cannot change the same row twice).
+    """
+    latest: dict[str, list[str]] = {}
+    for row in rows:
+        current = latest.get(row[ID_INDEX])
+        if current is None or row[UPDATED_INDEX] > current[UPDATED_INDEX]:
+            latest[row[ID_INDEX]] = row
+    values = [[value if value != "" else None for value in row] + [source_url, run_id]
+              for row in latest.values()]
+    if not values:
+        return 0, 0
+    all_columns = DB_COLUMNS + ["source_url", "run_id"]
+    updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in all_columns if c != "id")
+    sql = UPSERT_SQL.format(columns=", ".join(all_columns), updates=updates)
+    results = execute_values(cur, sql, values, page_size=1000, fetch=True)
+    new = sum(1 for (is_new,) in results if is_new)
+    return new, len(results) - new
 
 
 def write_log(cur, **entry) -> None:
@@ -207,8 +245,9 @@ def write_log(cur, **entry) -> None:
 
 # --- one month ----------------------------------------------------------------------------
 
-def ingest_month(conn, month: date, min_magnitude: float, run_id: str) -> int:
-    """Download one month and load it. Returns rows inserted; raises IngestionError on failure.
+def ingest_month(conn, month: date, min_magnitude: float, run_id: str) -> tuple[int, int, int]:
+    """Download one month and load it. Returns (new, updated, unchanged) row counts.
+    Raises IngestionError on failure.
 
     The rows and their success log entry are committed together, so a month is either fully
     loaded or not loaded at all. A failure is logged in its own transaction.
@@ -239,15 +278,17 @@ def ingest_month(conn, month: date, min_magnitude: float, run_id: str) -> int:
             log.warning("%s: /count said %d but the CSV has %d rows", f"{month:%Y-%m}", expected, len(rows))
 
         with conn, conn.cursor() as cur:
-            inserted = insert_rows(cur, rows, url, run_id)
+            new, updated = upsert_rows(cur, rows, url, run_id)
+            unchanged = len(rows) - new - updated
             write_log(
-                cur, **entry, expected_rows=expected, rows_received=len(rows), rows_inserted=inserted,
+                cur, **entry, expected_rows=expected, rows_received=len(rows), rows_inserted=new,
+                rows_updated=updated, rows_unchanged=unchanged,
                 duration_seconds=round(time.perf_counter() - clock, 2), status="success",
                 finished_at=datetime.now(timezone.utc),
             )
-        log.info("%s: %d rows inserted (expected %d) in %.2f s",
-                 f"{month:%Y-%m}", inserted, expected, time.perf_counter() - clock)
-        return inserted
+        log.info("%s: %d rows received (expected %d): %d new, %d updated, %d unchanged in %.2f s",
+                 f"{month:%Y-%m}", len(rows), expected, new, updated, unchanged, time.perf_counter() - clock)
+        return new, updated, unchanged
 
     except Exception as exc:
         conn.rollback()
@@ -272,7 +313,12 @@ def setup_logging(run_id: str) -> Path:
     log_file = LOG_DIR / f"ingest_{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}_{run_id[:8]}.log"
     formatter = logging.Formatter("%(asctime)s UTC | %(levelname)-7s | %(message)s", "%Y-%m-%d %H:%M:%S")
     formatter.converter = time.gmtime
-    handlers = [logging.StreamHandler(sys.stdout), logging.FileHandler(log_file, encoding="utf-8")]
+    # INFO goes to stdout, WARNING/ERROR to stderr: Kestra shows stderr lines as warnings/errors.
+    to_stdout = logging.StreamHandler(sys.stdout)
+    to_stdout.addFilter(lambda record: record.levelno < logging.WARNING)
+    to_stderr = logging.StreamHandler(sys.stderr)
+    to_stderr.setLevel(logging.WARNING)
+    handlers = [to_stdout, to_stderr, logging.FileHandler(log_file, encoding="utf-8")]
     for handler in handlers:
         handler.setFormatter(formatter)
     logging.basicConfig(level=logging.INFO, handlers=handlers)
@@ -303,22 +349,29 @@ def main(argv: list[str] | None = None) -> int:
              run_id, len(months), f"{args.start:%Y-%m}", f"{args.end:%Y-%m}", args.min_magnitude, log_file.name)
 
     run_clock = time.perf_counter()
-    total = 0
+    totals = [0, 0, 0]  # new, updated, unchanged
     conn = connect()
     try:
         apply_raw_schema(conn)
         for month in months:
             try:
-                total += ingest_month(conn, month, args.min_magnitude, run_id)
+                for i, n in enumerate(ingest_month(conn, month, args.min_magnitude, run_id)):
+                    totals[i] += n
             except Exception as exc:
                 log.error("%s FAILED: %s. Stopping; months before it stay loaded.", f"{month:%Y-%m}", exc)
-                log.info("run %s FAILED after %.1f s, %d rows inserted", run_id, time.perf_counter() - run_clock, total)
+                log.info("run %s FAILED after %.1f s: %d new, %d updated so far",
+                         run_id, time.perf_counter() - run_clock, totals[0], totals[1])
                 return 1
+        with conn.cursor() as cur:
+            cur.execute("SELECT count(*), count(DISTINCT id) FROM raw_data.earthquakes")
+            stored, distinct_ids = cur.fetchone()
+        conn.commit()
     finally:
         conn.close()
 
-    log.info("run %s finished: %d month(s), %d rows inserted in %.1f s",
-             run_id, len(months), total, time.perf_counter() - run_clock)
+    log.info("run %s finished: %d month(s): %d new, %d updated, %d unchanged in %.1f s",
+             run_id, len(months), *totals, time.perf_counter() - run_clock)
+    log.info("raw_data.earthquakes now holds %d rows for %d distinct events", stored, distinct_ids)
     return 0
 
 

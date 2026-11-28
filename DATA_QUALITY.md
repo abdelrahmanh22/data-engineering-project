@@ -8,6 +8,8 @@ The pipeline checks the data twice: **before** loading (Python, on the cleaned r
 | Post-load checks | [`sql/quality_checks.sql`](sql/quality_checks.sql) | after the load, **inside the same transaction** | **ROLLBACK**: the previous good data stays; stop |
 | Database constraints | [`sql/03_analytics_schema.sql`](sql/03_analytics_schema.sql) | on every insert | PostgreSQL rejects the row; the transaction fails and is rolled back |
 
+In Kestra (Phase 4) the same checks run in the `clean`, `load` and `quality_checks` tasks: a failed check turns its task red and the later tasks do not run (screenshots in [`docs/phase4_notes.md`](docs/phase4_notes.md#4-monitoring-and-debugging-a-failure)).
+
 Every check result is also saved in the table `analytics.quality_log` (run id, stage, check, threshold, actual, passed), and every cleaning rule in `analytics.cleaning_log`. Each run writes a log file to `logs/` (git-ignored).
 
 ## 1. Pre-load checks (Python)

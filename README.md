@@ -21,7 +21,8 @@ The full proposal is in [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf); 
 ├── sql/               # 01-02 raw layer, 03-05 star schema / views / JOIN queries, quality_checks.sql
 │   └── tests/         # bad-data scenarios for the quality checks
 ├── tests/             # pytest unit tests for the cleaning rules and checks
-├── flows/             # Kestra YAML flows (Phase 5)
+├── flows/             # main_pipeline.yaml: the Kestra flow (Phase 4)
+├── kestra/            # Dockerfile of our Kestra image (slim + 2 plugins)
 ├── logs/              # run logs (created on the first run, git-ignored)
 ├── DATA_QUALITY.md    # every quality rule, threshold, failure behaviour and test log
 ├── docker-compose.yml
@@ -36,6 +37,7 @@ The full proposal is in [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf); 
 | 1. Proposal & setup | Done | [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf) |
 | 2. Ingestion | Done | [`docs/PHASE2_INGESTION.md`](docs/PHASE2_INGESTION.md) |
 | 3. Cleaning, modeling & data quality | Done | [`docs/phase3_notes.md`](docs/phase3_notes.md), [`DATA_QUALITY.md`](DATA_QUALITY.md) |
+| 4. Orchestration with Kestra | Done | [`docs/phase4_notes.md`](docs/phase4_notes.md) |
 
 ## Run it
 
@@ -45,11 +47,11 @@ The full proposal is in [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf); 
    ```bash
    cp .env.example .env          # Windows PowerShell: copy .env.example .env
    ```
-2. Start the containers in the background:
+2. Start the containers in the background (the first time this also builds our pipeline image and our Kestra image, a few minutes):
    ```bash
    docker compose up -d
    ```
-3. Check both are running (`eq_postgres` should show `healthy`):
+3. Check they are running (`eq_postgres` should show `healthy`; `eq_kestra` takes about a minute to be ready):
    ```bash
    docker compose ps
    ```
@@ -68,7 +70,7 @@ The ingestion script runs in its own container (service `ingest`). It is a one-o
 docker compose run --rm ingest
 ```
 
-The first run builds the image, then loads all 24 months (2024-01 to 2025-12, magnitude 2.5+, about 54,000 rows, under a minute). To load other months:
+It loads all 24 months (2024-01 to 2025-12, magnitude 2.5+, about 54,000 events, 1–2 minutes). To load other months:
 
 ```bash
 docker compose run --rm ingest --start 2025-07 --end 2025-07
@@ -83,7 +85,7 @@ SELECT count(*) FROM raw_data.earthquakes;                       -- rows loaded
 SELECT * FROM raw_data.ingestion_log ORDER BY log_id DESC;       -- one row per month requested
 ```
 
-The raw table is append-only: each run adds a new copy of every event it loads, tagged with its own `run_id`. The full data profile is in [`sql/02_raw_profiling.sql`](sql/02_raw_profiling.sql); design and findings are in [`docs/PHASE2_INGESTION.md`](docs/PHASE2_INGESTION.md).
+Since Phase 4 the raw table holds one row per USGS event: ingestion UPSERTs on `id` and replaces a row only when USGS sends a newer version, so running it again never duplicates an event (the log prints new / updated / unchanged counts). The full data profile is in [`sql/02_raw_profiling.sql`](sql/02_raw_profiling.sql); design and findings are in [`docs/PHASE2_INGESTION.md`](docs/PHASE2_INGESTION.md).
 
 ## Clean and load (Phase 3)
 
@@ -93,10 +95,12 @@ The `transform` job reads the raw layer, cleans it, checks it, and loads the sta
 docker compose run --rm transform
 ```
 
-It ends with `finished: raw … rows -> clean 54023 rows` (exit code 0). If any data quality check fails it prints `PIPELINE STOPPED` and exits with code 1; nothing bad is loaded. Running it again replaces the tables with the same result (no duplicates). Only the post-load checks:
+It ends with `finished: clean … rows loaded` (exit code 0). If any data quality check fails it prints `PIPELINE STOPPED` and exits with code 1; nothing bad is loaded. Running it again replaces the tables with the same result (no duplicates). One step at a time (this is how Kestra runs it):
 
 ```bash
-docker compose run --rm transform --checks-only
+docker compose run --rm transform --step clean     # cleaning + 30 pre-load checks -> analytics.stg_earthquake
+docker compose run --rm transform --step load      # staging -> star schema, 15 SQL checks before commit
+docker compose run --rm transform --step checks    # post-load SQL checks only
 ```
 
 Check the result in pgAdmin:
@@ -115,10 +119,23 @@ After changing a script, rebuild the image: `docker compose build transform`. Un
 docker compose run --rm -v ./tests:/app/tests --entrypoint python transform -m pytest tests -q
 ```
 
+## Orchestrate with Kestra (Phase 4)
+
+Kestra starts with `docker compose up -d` and runs [`flows/main_pipeline.yaml`](flows/main_pipeline.yaml): **ingest → clean → load → quality_checks → row_counts → report**, daily at 02:00 UTC. Each step starts our `eq_pipeline` image on the `eq_pipeline` network, so it runs exactly the code above.
+
+1. Open <http://localhost:8080> and log in with `KESTRA_USER` / `KESTRA_PASSWORD` from `.env`.
+2. **Flows** → `main_pipeline` → **Execute**. Keep the default months (2024-01 to 2025-12, about 3–4 minutes) or choose one month for a quick run.
+3. The **Gantt** tab shows each task turn green; the **Logs** tab shows every line the scripts print, and the `report` task prints the row counts.
+4. Execute again: the counts stay the same (ingest reports `0 new, 0 updated`), because every load is idempotent.
+
+If a task fails, its bar turns red and the tasks after it do not run; filter the **Logs** tab on *ERROR* to see why. Try it with `sql/tests/inject_bad_row.sql` (the `clean` task fails) and undo it with `sql/tests/remove_test_rows.sql`.
+
+Kestra loads the flow from `flows/` when it starts: after editing the flow, run `docker compose restart kestra`. Flow structure, scheduling, idempotency and screenshots: [`docs/phase4_notes.md`](docs/phase4_notes.md).
+
 ## Stop it
 
 ```bash
-docker compose down        # stops containers; data stays in the pgdata volume
+docker compose down        # stops containers; data (and Kestra history) stays in the volumes
 docker compose down -v     # stops containers AND deletes all data
 ```
 
@@ -131,6 +148,9 @@ docker compose down -v     # stops containers AND deletes all data
 | pgAdmin login fails after changing `.env` | The first login is stored in the volume; run `docker compose down -v` and start again |
 | `could not translate host name "postgres"` when running `python scripts/ingest.py` | Run it through Docker (`docker compose run --rm ingest`); the name `postgres` only exists on the Docker network |
 | Transform prints `PIPELINE STOPPED` | A quality check failed: the ERROR lines above it name the check, its threshold and the actual value; see [`DATA_QUALITY.md`](DATA_QUALITY.md). If you ran a file from `sql/tests/`, run its undo step |
+| Kestra page does not open at <http://localhost:8080> | It needs about a minute after `docker compose up -d`; check `docker compose logs kestra`. If port 8080 is taken, set `KESTRA_PORT=8081` in `.env` |
+| A Kestra task fails because the image `eq_pipeline` is missing | Build it: `docker compose build pipeline-image` |
+| Docker or Kestra is slow / stops | Kestra needs about 1 GB of RAM: give Docker Desktop at least 3 GB (Settings → Resources) |
 | Ingestion stops with `FAILED` | Read the error line and `raw_data.ingestion_log.error_message`; months loaded before it are kept, so re-run only the missing months with `--start` / `--end` |
 
 ## Team

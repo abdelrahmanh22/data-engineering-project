@@ -1,0 +1,121 @@
+id: main_pipeline
+namespace: ecu.earthquakes
+description: |
+  End-to-end earthquake pipeline (Phase 4).
+  ingest -> clean -> load -> quality_checks -> row_counts, in strict order: if a task fails,
+  the tasks after it do not run and the execution turns red.
+  Every pipeline step runs our own image (eq_pipeline) on the project network (eq_pipeline),
+  so Kestra runs exactly the code we run by hand with "docker compose run".
+  Idempotent: ingest UPSERTs on the USGS id, load fully reloads the star schema in one
+  transaction, so running the flow twice never duplicates a row.
+
+labels:
+  project: earthquake-pipeline
+  phase: "4"
+
+inputs:
+  - id: start_month
+    type: STRING
+    defaults: "2024-01"
+    description: First month to download from the USGS API (YYYY-MM)
+  - id: end_month
+    type: STRING
+    defaults: "2025-12"
+    description: Last month to download, included (YYYY-MM)
+
+variables:
+  image: eq_pipeline:latest   # built by "docker compose up -d" (service pipeline-image)
+  network: eq_pipeline        # same Docker network as PostgreSQL, so host "postgres" resolves
+
+tasks:
+  # Each Docker task starts our eq_pipeline image, runs one script (absolute path: Kestra runs
+  # the container from its own working folder), and fails if the script
+  # exits with a non-zero code. Database credentials come from .env through the kestra
+  # service (ENV_POSTGRES_* variables, read here as {{ envs.postgres_* }}).
+
+  - id: ingest
+    type: io.kestra.plugin.docker.cli.Run
+    description: Download each month from the USGS API and UPSERT it into raw_data.earthquakes
+    containerImage: "{{ vars.image }}"
+    pullPolicy: NEVER
+    networkMode: "{{ vars.network }}"
+    entryPoint: ["python"]
+    commands: ["/app/ingest.py", "--start", "{{ inputs.start_month }}", "--end", "{{ inputs.end_month }}"]
+    env:
+      PGHOST: postgres
+      POSTGRES_USER: "{{ envs.postgres_user }}"
+      POSTGRES_PASSWORD: "{{ envs.postgres_password }}"
+      POSTGRES_DB: "{{ envs.postgres_db }}"
+
+  - id: clean
+    type: io.kestra.plugin.docker.cli.Run
+    description: Apply the 7 cleaning rules and 30 pre-load checks, then write analytics.stg_earthquake
+    containerImage: "{{ vars.image }}"
+    pullPolicy: NEVER
+    networkMode: "{{ vars.network }}"
+    entryPoint: ["python"]
+    commands: ["/app/transform.py", "--step", "clean"]
+    env:
+      PGHOST: postgres
+      POSTGRES_USER: "{{ envs.postgres_user }}"
+      POSTGRES_PASSWORD: "{{ envs.postgres_password }}"
+      POSTGRES_DB: "{{ envs.postgres_db }}"
+
+  - id: load
+    type: io.kestra.plugin.docker.cli.Run
+    description: Reload the star schema from staging in one transaction; commit only if the 15 SQL checks pass
+    containerImage: "{{ vars.image }}"
+    pullPolicy: NEVER
+    networkMode: "{{ vars.network }}"
+    entryPoint: ["python"]
+    commands: ["/app/transform.py", "--step", "load"]
+    env:
+      PGHOST: postgres
+      POSTGRES_USER: "{{ envs.postgres_user }}"
+      POSTGRES_PASSWORD: "{{ envs.postgres_password }}"
+      POSTGRES_DB: "{{ envs.postgres_db }}"
+
+  - id: quality_checks
+    type: io.kestra.plugin.docker.cli.Run
+    description: Run sql/quality_checks.sql on the committed tables; any failed check fails the execution
+    containerImage: "{{ vars.image }}"
+    pullPolicy: NEVER
+    networkMode: "{{ vars.network }}"
+    entryPoint: ["python"]
+    commands: ["/app/transform.py", "--step", "checks"]
+    env:
+      PGHOST: postgres
+      POSTGRES_USER: "{{ envs.postgres_user }}"
+      POSTGRES_PASSWORD: "{{ envs.postgres_password }}"
+      POSTGRES_DB: "{{ envs.postgres_db }}"
+
+  - id: row_counts
+    type: io.kestra.plugin.jdbc.postgresql.Query
+    description: Count the rows after the run (proof that re-runs add no duplicates)
+    url: "jdbc:postgresql://postgres:5432/{{ envs.postgres_db }}"
+    username: "{{ envs.postgres_user }}"
+    password: "{{ envs.postgres_password }}"
+    fetchType: FETCH_ONE
+    sql: |
+      SELECT (SELECT count(*)           FROM raw_data.earthquakes)       AS raw_rows,
+             (SELECT count(DISTINCT id) FROM raw_data.earthquakes)       AS raw_distinct_events,
+             (SELECT count(*)           FROM analytics.stg_earthquake)   AS staging_rows,
+             (SELECT count(*)           FROM analytics.fact_earthquake)  AS fact_rows,
+             (SELECT count(*)           FROM analytics.dim_region)       AS regions
+
+  - id: report
+    type: io.kestra.plugin.core.log.Log
+    description: Write the row counts into the execution logs
+    message: >-
+      Row counts after this run: raw={{ outputs.row_counts.row.raw_rows }}
+      (distinct events={{ outputs.row_counts.row.raw_distinct_events }}),
+      staging={{ outputs.row_counts.row.staging_rows }},
+      fact_earthquake={{ outputs.row_counts.row.fact_rows }},
+      regions={{ outputs.row_counts.row.regions }}
+
+triggers:
+  - id: daily
+    type: io.kestra.plugin.core.trigger.Schedule
+    description: Every day at 02:00 UTC, to pick up new and revised USGS events
+    cron: "0 2 * * *"
+    timezone: UTC

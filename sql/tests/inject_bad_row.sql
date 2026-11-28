@@ -5,6 +5,7 @@
 --
 -- Run:  docker exec -i eq_postgres psql -U de_user -d earthquakes < sql/tests/inject_bad_row.sql
 -- Then: docker compose run --rm transform        (expected: PIPELINE STOPPED, exit code 1)
+--   or: run the main_pipeline flow in Kestra     (expected: the clean task turns red)
 -- Undo: docker exec -i eq_postgres psql -U de_user -d earthquakes < sql/tests/remove_test_rows.sql
 
 INSERT INTO raw_data.earthquakes
@@ -13,6 +14,7 @@ INSERT INTO raw_data.earthquakes
 VALUES
     ('2025-06-15T10:00:00.000Z', '200', '30.5', '10', '-1', 'ml', 'us', 'test_bad_row_1',
      '2025-06-15T10:30:00.000Z', '10 km N of Test City, Egypt', 'earthquake', 'reviewed',
-     '0.1', '1.0', '5.0', 'manual-test', '00000000-0000-0000-0000-000000000bad');
+     '0.1', '1.0', '5.0', 'manual-test', '00000000-0000-0000-0000-000000000bad')
+ON CONFLICT (id) DO NOTHING;   -- safe to run twice: the test row is only added once
 
 SELECT id, latitude, mag, run_id FROM raw_data.earthquakes WHERE source_url = 'manual-test';
