@@ -80,6 +80,19 @@ def test_cast_types_turns_bad_values_into_null():
     assert out["latitude"].isna().tolist() == [True, False]
 
 
+def test_missing_error_values_become_zero_with_false_flag():
+    raw = raw_frame([{"id": "a"}, {"id": "b", "magerror": None, "horizontalerror": "bad"}])
+    out, _, _ = cleaning.rule_cast_types(raw)
+    out, filled, _ = cleaning.rule_missing_values(out)
+    assert filled == 1
+    out = out.set_index("id")
+    assert out.loc["a", ["magerror", "has_mag_error"]].tolist() == [0.05, True]
+    assert out.loc["b", ["magerror", "has_mag_error"]].tolist() == [0.0, False]
+    assert out.loc["b", ["horizontalerror", "has_horizontal_error"]].tolist() == [0.0, False]
+    assert out.loc["b", ["deptherror", "has_depth_error"]].tolist() == [1.8, True]
+    assert not out[["magerror", "deptherror", "horizontalerror"]].isna().any().any()
+
+
 def clean_frame_from(rows):
     df = raw_frame(rows)
     for _, func in cleaning.RULES:
@@ -104,3 +117,14 @@ def test_pre_load_checks_catch_latitude_200_and_negative_magnitude():
 def test_pre_load_checks_catch_unreadable_required_value():
     failed = failed_checks(clean_frame_from([{"id": "a", "depth": "not-a-number"}]))
     assert "clean: depth_km not null" in failed
+
+
+def test_pre_load_checks_catch_error_value_without_flag():
+    clean = clean_frame_from([{"id": "a"}])
+    clean.loc[0, "has_mag_error"] = False          # flag says "not reported" but the value is 0.05
+    assert "clean: mag_error is 0 when has_mag_error is false" in failed_checks(clean)
+
+
+def test_pre_load_checks_catch_too_many_unreported_errors():
+    rows = [{"id": str(i), "magerror": None if i < 2 else "0.1"} for i in range(10)]   # 20% missing
+    assert "clean: mag_error missing rate (has_mag_error = false)" in failed_checks(clean_frame_from(rows))

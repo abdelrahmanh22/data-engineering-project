@@ -180,7 +180,8 @@ def build_fact(clean_df: pd.DataFrame, dims: dict[str, pd.DataFrame]) -> pd.Data
     return fact[[
         "event_id", "date_key", "region_key", "mag_type_key", "network_key", "event_time",
         "latitude", "longitude", "depth_km", "magnitude", "depth_class", "mag_band", "status",
-        "place", "mag_error", "depth_error", "horizontal_error", "usgs_updated_at",
+        "place", "mag_error", "depth_error", "horizontal_error",
+        "has_mag_error", "has_depth_error", "has_horizontal_error", "usgs_updated_at",
     ]]
 
 
@@ -241,7 +242,8 @@ def setup_logging(run_id: str) -> Path:
 STAGING_COLUMNS = [
     "event_id", "event_time", "latitude", "longitude", "depth_km", "magnitude", "mag_type",
     "network", "status", "place", "region_name", "region_type", "depth_class", "mag_band",
-    "mag_error", "depth_error", "horizontal_error", "usgs_updated_at",
+    "mag_error", "depth_error", "horizontal_error",
+    "has_mag_error", "has_depth_error", "has_horizontal_error", "usgs_updated_at",
 ]
 
 
@@ -291,6 +293,8 @@ def read_staging(conn) -> pd.DataFrame:
         df[column] = pd.to_datetime(df[column], utc=True)
     for column in ("latitude", "longitude", "depth_km", "magnitude", "mag_error", "depth_error", "horizontal_error"):
         df[column] = pd.to_numeric(df[column])
+    for column in ("has_mag_error", "has_depth_error", "has_horizontal_error"):
+        df[column] = df[column].astype(bool)
     return df
 
 

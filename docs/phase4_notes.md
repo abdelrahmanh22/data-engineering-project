@@ -17,7 +17,7 @@ Kestra runs the whole pipeline in order, on a daily schedule, with no manual ste
 | # | Task | Type | What it runs | On failure |
 |---|---|---|---|---|
 | 1 | `ingest` | `io.kestra.plugin.docker.cli.Run` | `python /app/ingest.py --start {{inputs.start_month}} --end {{inputs.end_month}}` in our `eq_pipeline` image: USGS API → UPSERT into `raw_data.earthquakes` | a month fails after 3 attempts → exit 1 |
-| 2 | `clean` | `docker.cli.Run` | `python /app/transform.py --step clean`: 7 cleaning rules + 30 pre-load checks → `analytics.stg_earthquake` | any check fails → nothing staged, exit 1 |
+| 2 | `clean` | `docker.cli.Run` | `python /app/transform.py --step clean`: 7 cleaning rules + 36 pre-load checks → `analytics.stg_earthquake` | any check fails → nothing staged, exit 1 |
 | 3 | `load` | `docker.cli.Run` | `python /app/transform.py --step load`: staging → star schema in one transaction, 15 SQL checks before commit | any check fails → ROLLBACK, exit 1 |
 | 4 | `quality_checks` | `docker.cli.Run` | `python /app/transform.py --step checks`: `sql/quality_checks.sql` on the committed tables | any check fails → exit 1 |
 | 5 | `row_counts` | `io.kestra.plugin.jdbc.postgresql.Query` | counts rows in raw, staging, fact and `dim_region` | — |
@@ -55,7 +55,7 @@ kestra --(Docker socket)--> starts an eq_pipeline container per task, on network
 | Layer | Mechanism | Re-run result |
 |---|---|---|
 | `raw_data.earthquakes` | **UPSERT**: `INSERT … ON CONFLICT (id) DO UPDATE … WHERE` the incoming `updated` time is newer. A UNIQUE index on `id` guarantees one row per USGS event. | Same event → skipped (unchanged); revised event → updated in place; new event → inserted |
-| `analytics.stg_earthquake` | **TRUNCATE + INSERT** in one transaction, only after the 30 pre-load checks pass | Replaced as a whole |
+| `analytics.stg_earthquake` | **TRUNCATE + INSERT** in one transaction, only after the 36 pre-load checks pass | Replaced as a whole |
 | Star schema (`fact_earthquake` + 4 dimensions) | **TRUNCATE + INSERT** in one transaction; the 15 SQL checks run before COMMIT | Replaced as a whole; on a failed check the old tables stay |
 
 **Change from Phases 2–3.** Until Phase 3 the raw table was append-only (each run added a copy of every event), so two runs had left 108,930 rows for 54,465 events. Phase 4 requires that re-runs never duplicate rows, so `sql/01_raw_schema.sql` now runs a one-time migration: it keeps the latest version of each `id` (latest valid `updated`, then latest load), deletes the older copies (54,465 rows) and adds the UNIQUE index. A backup of the raw tables was taken before the migration. Each run's `raw_data.ingestion_log` rows now record `rows_inserted` (new), `rows_updated` and `rows_unchanged`.

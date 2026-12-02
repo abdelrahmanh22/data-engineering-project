@@ -67,10 +67,18 @@ CREATE TABLE IF NOT EXISTS analytics.fact_earthquake (
     mag_band          text              NOT NULL CHECK (mag_band IN ('M2.5-4.5', 'M4.5-6.0', 'M6.0+')),
     status            text              NOT NULL CHECK (status IN ('reviewed', 'automatic')),
     place             text              NOT NULL,              -- original USGS text (whitespace fixed)
-    mag_error         double precision  CHECK (mag_error >= 0),         -- NULL = not reported by USGS
-    depth_error       double precision  CHECK (depth_error >= 0),
-    horizontal_error  double precision  CHECK (horizontal_error >= 0),
-    usgs_updated_at   timestamptz       NOT NULL               -- version of the event we loaded
+    -- Optional USGS error columns: never NULL. When USGS did not report a value it is 0 and the
+    -- has_* flag is false, so a 0 with flag false means "not reported", not "no error".
+    mag_error             double precision  NOT NULL CHECK (mag_error >= 0),
+    depth_error           double precision  NOT NULL CHECK (depth_error >= 0),
+    horizontal_error      double precision  NOT NULL CHECK (horizontal_error >= 0),
+    has_mag_error         boolean           NOT NULL,
+    has_depth_error       boolean           NOT NULL,
+    has_horizontal_error  boolean           NOT NULL,
+    usgs_updated_at   timestamptz       NOT NULL,              -- version of the event we loaded
+    CONSTRAINT ck_fact_mag_error_flag        CHECK (has_mag_error OR mag_error = 0),
+    CONSTRAINT ck_fact_depth_error_flag      CHECK (has_depth_error OR depth_error = 0),
+    CONSTRAINT ck_fact_horizontal_error_flag CHECK (has_horizontal_error OR horizontal_error = 0)
 );
 
 -- Indexes on the foreign keys (used by every JOIN) and on time (used by monthly analysis).
@@ -100,12 +108,55 @@ CREATE TABLE IF NOT EXISTS analytics.stg_earthquake (
     region_type       text              NOT NULL,
     depth_class       text              NOT NULL,
     mag_band          text              NOT NULL,
-    mag_error         double precision,
-    depth_error       double precision,
-    horizontal_error  double precision,
+    mag_error             double precision  NOT NULL,
+    depth_error           double precision  NOT NULL,
+    horizontal_error      double precision  NOT NULL,
+    has_mag_error         boolean           NOT NULL,
+    has_depth_error       boolean           NOT NULL,
+    has_horizontal_error  boolean           NOT NULL,
     usgs_updated_at   timestamptz       NOT NULL,
     staged_at         timestamptz       NOT NULL DEFAULT now()
 );
+
+-- ---------------------------------------------------------------- migration: no NULL error values
+-- Tables created before this change allowed NULL in the error columns and had no has_* flags.
+-- This block runs once: it adds the flags, turns each NULL into 0 with flag false, then makes
+-- every column NOT NULL and adds the flag constraints. Existing rows are kept.
+DO $$
+DECLARE
+    t text;
+BEGIN
+    FOREACH t IN ARRAY ARRAY['fact_earthquake', 'stg_earthquake'] LOOP
+        IF NOT EXISTS (SELECT 1 FROM information_schema.columns
+                       WHERE table_schema = 'analytics' AND table_name = t
+                         AND column_name = 'has_mag_error') THEN
+            EXECUTE format('ALTER TABLE analytics.%I
+                              ADD COLUMN has_mag_error boolean,
+                              ADD COLUMN has_depth_error boolean,
+                              ADD COLUMN has_horizontal_error boolean', t);
+            EXECUTE format('UPDATE analytics.%I SET
+                              has_mag_error        = mag_error IS NOT NULL,
+                              has_depth_error      = depth_error IS NOT NULL,
+                              has_horizontal_error = horizontal_error IS NOT NULL,
+                              mag_error        = coalesce(mag_error, 0),
+                              depth_error      = coalesce(depth_error, 0),
+                              horizontal_error = coalesce(horizontal_error, 0)', t);
+            EXECUTE format('ALTER TABLE analytics.%I
+                              ALTER COLUMN mag_error SET NOT NULL,
+                              ALTER COLUMN depth_error SET NOT NULL,
+                              ALTER COLUMN horizontal_error SET NOT NULL,
+                              ALTER COLUMN has_mag_error SET NOT NULL,
+                              ALTER COLUMN has_depth_error SET NOT NULL,
+                              ALTER COLUMN has_horizontal_error SET NOT NULL', t);
+            IF t = 'fact_earthquake' THEN
+                ALTER TABLE analytics.fact_earthquake
+                    ADD CONSTRAINT ck_fact_mag_error_flag        CHECK (has_mag_error OR mag_error = 0),
+                    ADD CONSTRAINT ck_fact_depth_error_flag      CHECK (has_depth_error OR depth_error = 0),
+                    ADD CONSTRAINT ck_fact_horizontal_error_flag CHECK (has_horizontal_error OR horizontal_error = 0);
+            END IF;
+        END IF;
+    END LOOP;
+END $$;
 
 -- ---------------------------------------------------------------- pipeline logs
 

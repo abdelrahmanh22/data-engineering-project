@@ -17,7 +17,7 @@ A Python job in its own container (`transform`) reads the raw layer, cleans it w
 ```
 raw_data.earthquakes  ──read──>  transform container (pandas)  ──load──>  analytics star schema  ──>  3 views
   (untouched, text)               1. 7 cleaning rules                    fact_earthquake + 4 dims
-                                  2. 30 pre-load checks  ── fail ──> STOP, nothing loaded
+                                  2. 36 pre-load checks  ── fail ──> STOP, nothing loaded
                                   3. load in ONE transaction
                                   4. 15 post-load SQL checks ── fail ──> ROLLBACK, STOP
                                   5. COMMIT
@@ -37,7 +37,7 @@ The raw table is append-only: it held two full ingestion runs (17 and 18 Nov 202
 | 2 | Keep only `type = earthquake` | 54,465 | 54,023 | 442 removed | 415 mining explosions, 9 ice quakes, 7 other events, 6 explosions, 2 landslides, 1 quarry blast, 1 mine collapse, 1 volcanic eruption. They stay in the raw layer. |
 | 3 | Fix text formatting | 54,023 | 54,023 | 16 rows fixed | Trim spaces and collapse double spaces (`"Southern Tibetan Plateau "`), lower-case the code columns (`magtype`, `net`, `type`, `status`). |
 | 4 | Cast types | 54,023 | 54,023 | 0 failed | `time`, `updated` → `timestamptz` (UTC); `latitude`, `longitude`, `depth`, `mag`, error columns → numbers. A value that cannot be converted becomes NULL, and the pre-load checks then stop the run if it is a required column. |
-| 5 | Missing values | 54,023 | 54,023 | 3,727 rows | Only the optional error columns are missing (`mag_error` 5.94%, `horizontal_error` 6.31%, `depth_error` 1 row). They stay NULL: they describe measurement quality, our questions do not use them, and filling them would invent data. Required columns are never filled; a missing one stops the run. |
+| 5 | Missing values | 54,023 | 54,023 | 3,727 rows | Only the optional error columns are missing (`mag_error` 5.94%, `horizontal_error` 6.31%, `depth_error` 1 row). *Updated 2026-12-02:* they are no longer left NULL. Each gets a true/false flag (`has_mag_error`, …: false = not reported by USGS) and the missing value becomes 0, so a 0 with flag false means "not reported", not "no error". Required columns are never filled; a missing one stops the run. See [`DATA_QUALITY.md`](../DATA_QUALITY.md#missing-values-no-null-in-the-analytics-tables). |
 | 6 | Extract region from `place` | 54,023 | 54,023 | all rows | See the region rules below. 267 regions: 148 countries/territories, 119 sea/ridge/remote regions. |
 | 7 | Add `depth_class` and `mag_band` | 54,023 | 54,023 | all rows | shallow < 70 km (42,196), intermediate 70–300 km (9,479), deep > 300 km (2,348); M2.5-4.5 (39,067), M4.5-6.0 (14,712), M6.0+ (244). Lower bound included, upper excluded. |
 
@@ -79,9 +79,12 @@ erDiagram
         text mag_band "M2.5-4.5/M4.5-6.0/M6.0+"
         text status "reviewed/automatic"
         text place
-        float mag_error "nullable"
-        float depth_error "nullable"
-        float horizontal_error "nullable"
+        float mag_error "0 when not reported"
+        float depth_error "0 when not reported"
+        float horizontal_error "0 when not reported"
+        boolean has_mag_error "false = not reported"
+        boolean has_depth_error "false = not reported"
+        boolean has_horizontal_error "false = not reported"
         timestamptz usgs_updated_at
     }
     dim_date {

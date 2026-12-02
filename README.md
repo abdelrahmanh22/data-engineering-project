@@ -100,7 +100,7 @@ docker compose run --rm transform
 It ends with `finished: clean … rows loaded` (exit code 0). If any data quality check fails it prints `PIPELINE STOPPED` and exits with code 1; nothing bad is loaded. Running it again replaces the tables with the same result (no duplicates). One step at a time (this is how Kestra runs it):
 
 ```bash
-docker compose run --rm transform --step clean     # cleaning + 30 pre-load checks -> analytics.stg_earthquake
+docker compose run --rm transform --step clean     # cleaning + 36 pre-load checks -> analytics.stg_earthquake
 docker compose run --rm transform --step load      # staging -> star schema, 15 SQL checks before commit
 docker compose run --rm transform --step checks    # post-load SQL checks only
 ```

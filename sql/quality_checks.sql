@@ -45,21 +45,23 @@ checks AS (
     SELECT 6, 'every fact row has a dim_network row', '0 orphans', count(*)::text, count(*) = 0
     FROM fact f LEFT JOIN analytics.dim_network n ON n.network_key = f.network_key WHERE n.network_key IS NULL
 
-    -- 7. required columns have no NULLs
+    -- 7. no NULLs: required columns, error columns and their has_* flags
     UNION ALL
-    SELECT 7, 'no NULL in required columns', '0 rows',
+    SELECT 7, 'no NULL in any fact column (error columns and flags included)', '0 rows',
            count(*)::text, count(*) = 0
     FROM fact
     WHERE event_time IS NULL OR latitude IS NULL OR longitude IS NULL OR depth_km IS NULL
        OR magnitude IS NULL OR status IS NULL OR place IS NULL OR usgs_updated_at IS NULL
+       OR mag_error IS NULL OR depth_error IS NULL OR horizontal_error IS NULL
+       OR has_mag_error IS NULL OR has_depth_error IS NULL OR has_horizontal_error IS NULL
 
-    -- 8. optional columns: NULL rate under the threshold
+    -- 8. optional error columns: share not reported by USGS (has_* = false) under the threshold
     UNION ALL
-    SELECT 8, 'NULL rate of each error column', '<= 10%',
-           round(greatest(avg((mag_error IS NULL)::int), avg((depth_error IS NULL)::int),
-                          avg((horizontal_error IS NULL)::int)) * 100, 2)::text || '%',
-           greatest(avg((mag_error IS NULL)::int), avg((depth_error IS NULL)::int),
-                    avg((horizontal_error IS NULL)::int)) <= 0.10
+    SELECT 8, 'missing rate of each error column (has_* = false)', '<= 10%',
+           round(greatest(avg((NOT has_mag_error)::int), avg((NOT has_depth_error)::int),
+                          avg((NOT has_horizontal_error)::int)) * 100, 2)::text || '%',
+           greatest(avg((NOT has_mag_error)::int), avg((NOT has_depth_error)::int),
+                    avg((NOT has_horizontal_error)::int)) <= 0.10
     FROM fact
 
     -- 9-12. valid numeric ranges

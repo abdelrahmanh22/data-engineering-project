@@ -182,16 +182,30 @@ def rule_cast_types(df: pd.DataFrame) -> tuple[pd.DataFrame, int, str]:
     return out, failed, "values that could not be converted (set to NULL)"
 
 
-def rule_missing_values(df: pd.DataFrame) -> tuple[pd.DataFrame, int, str]:
-    """Optional measurement-error columns stay NULL when USGS did not report them.
+# Optional measurement-error columns (raw name -> flag column that says USGS reported it).
+ERROR_FLAGS = {
+    "magerror": "has_mag_error",
+    "deptherror": "has_depth_error",
+    "horizontalerror": "has_horizontal_error",
+}
 
-    They describe measurement quality and are not used by our questions; filling them in
-    (with 0 or an average) would invent data. Required columns are not filled either:
-    a missing required value stops the pipeline in the pre-load checks.
+
+def rule_missing_values(df: pd.DataFrame) -> tuple[pd.DataFrame, int, str]:
+    """Optional measurement-error columns: no NULLs, a 0 plus a true/false flag instead.
+
+    For each error column a flag column is added first: true when USGS reported the value,
+    false when it did not. Then the missing value is filled with 0. The flag is what keeps
+    the 0 honest: a 0 with flag false means "not reported", not "no error", so any analysis
+    of the error columns must filter on the flag first.
+    Required columns are never filled: a missing required value stops the pipeline in the
+    pre-load checks.
     """
-    optional = ["magerror", "deptherror", "horizontalerror"]
-    rows_with_null = int(df[optional].isna().any(axis=1).sum())
-    return df, rows_with_null, "rows with a missing optional error value, kept as NULL"
+    out = df.copy()
+    for column, flag in ERROR_FLAGS.items():
+        out[flag] = out[column].notna()
+        out[column] = out[column].fillna(0.0)
+    rows_filled = int((~out[list(ERROR_FLAGS.values())]).any(axis=1).sum())
+    return out, rows_filled, "rows with a missing optional error value: filled with 0, flag set to false"
 
 
 def rule_add_region(df: pd.DataFrame) -> tuple[pd.DataFrame, int, str]:
@@ -221,7 +235,7 @@ RULES = [
     ("keep only type = earthquake", rule_keep_earthquakes),
     ("fix text formatting (spaces, lower-case codes)", rule_fix_text),
     ("cast text to timestamps and numbers", rule_cast_types),
-    ("handle missing values (optional columns stay NULL)", rule_missing_values),
+    ("handle missing values (optional columns: 0 + has_* flag)", rule_missing_values),
     ("extract region from place", rule_add_region),
     ("add depth_class and mag_band", rule_add_classes),
 ]
@@ -247,5 +261,8 @@ def to_clean_frame(df: pd.DataFrame) -> pd.DataFrame:
         "mag_error": df["magerror"],
         "depth_error": df["deptherror"],
         "horizontal_error": df["horizontalerror"],
+        "has_mag_error": df["has_mag_error"],
+        "has_depth_error": df["has_depth_error"],
+        "has_horizontal_error": df["has_horizontal_error"],
         "usgs_updated_at": df["updated"],
     }).reset_index(drop=True)
