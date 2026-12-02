@@ -19,13 +19,18 @@ LATITUDE_RANGE = (-90.0, 90.0)
 LONGITUDE_RANGE = (-180.0, 180.0)
 MAGNITUDE_RANGE = (2.5, 10.0)        # we request magnitude 2.5+; nothing on Earth reaches 10
 DEPTH_RANGE_KM = (-10.0, 800.0)      # USGS measures from sea level; deepest quakes ~700 km
-OPTIONAL_NULL_MAX_PCT = 10.0         # error columns may be missing, but not for most rows
+OPTIONAL_MISSING_MAX_PCT = 10.0      # error columns may be unreported, but not for most rows
 EARLIEST_EVENT = pd.Timestamp("2000-01-01", tz="UTC")
 REQUIRED_COLUMNS = [
     "event_id", "event_time", "latitude", "longitude", "depth_km", "magnitude", "mag_type",
     "network", "status", "place", "region_name", "region_type", "usgs_updated_at",
 ]
-OPTIONAL_COLUMNS = ["mag_error", "depth_error", "horizontal_error"]
+# Optional error column -> its flag (true = reported by USGS; false = not reported, value is 0).
+OPTIONAL_COLUMNS = {
+    "mag_error": "has_mag_error",
+    "depth_error": "has_depth_error",
+    "horizontal_error": "has_horizontal_error",
+}
 ALLOWED_STATUS = {"reviewed", "automatic"}
 
 
@@ -72,13 +77,20 @@ def check_clean_frame(clean: pd.DataFrame) -> list[CheckResult]:
         results.append(CheckResult(f"clean: {column} in range", f"{low} to {high}, 0 outside",
                                    f"{bad} outside", bad == 0))
 
-    for column in OPTIONAL_COLUMNS:
-        values = clean[column].dropna()
-        negative = int((values < 0).sum())
+    for column, flag in OPTIONAL_COLUMNS.items():
+        nulls = int(clean[column].isna().sum() + clean[flag].isna().sum())
+        results.append(CheckResult(f"clean: {column} and {flag} not null", "0 nulls",
+                                   str(nulls), nulls == 0))
+        negative = int((clean[column].dropna() < 0).sum())
         results.append(CheckResult(f"clean: {column} not negative", "0 negative", str(negative), negative == 0))
-        pct = 100.0 * clean[column].isna().sum() / n if n else 0.0
-        results.append(CheckResult(f"clean: {column} null rate", f"<= {OPTIONAL_NULL_MAX_PCT}%",
-                                   f"{pct:.2f}%", pct <= OPTIONAL_NULL_MAX_PCT))
+        reported = clean[flag].fillna(False).astype(bool)
+        not_zero = int((~reported & (clean[column].fillna(0) != 0)).sum())
+        results.append(CheckResult(f"clean: {column} is 0 when {flag} is false", "0 rows",
+                                   str(not_zero), not_zero == 0))
+        pct = 100.0 * int((~reported).sum()) / n if n else 0.0
+        results.append(CheckResult(f"clean: {column} missing rate ({flag} = false)",
+                                   f"<= {OPTIONAL_MISSING_MAX_PCT}%", f"{pct:.2f}%",
+                                   pct <= OPTIONAL_MISSING_MAX_PCT))
 
     bad_status = int((~clean["status"].dropna().isin(ALLOWED_STATUS)).sum())
     results.append(CheckResult("clean: status is reviewed/automatic", "0 other values",

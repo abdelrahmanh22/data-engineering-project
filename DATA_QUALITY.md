@@ -25,11 +25,14 @@ Every check result is also saved in the table `analytics.quality_log` (run id, s
 | 19 | Longitude | −180 to 180 | impossible coordinates |
 | 20 | Magnitude | 2.5 to 10 | negative or impossible magnitudes; anything below our 2.5 request |
 | 21 | Depth | −10 to 800 km | impossible depths (negative depths down to −3.5 km are real: USGS measures from sea level) |
-| 22–24 | `mag_error`, `depth_error`, `horizontal_error` not negative | 0 negative | impossible uncertainties |
-| 25–27 | NULL rate of each error column | ≤ 10% | the source stops reporting quality data (today: 5.94%, 0.00%, 6.31%) |
-| 28 | `status` is `reviewed` or `automatic` | 0 other values | unknown categories |
-| 29 | `event_time` between 2000-01-01 and now | 0 outside | broken timestamps (future or wrong century) |
-| 30 | `usgs_updated_at` not before `event_time` | 0 rows | swapped or broken timestamps |
+| 22–33 | Four checks for each error column (`mag_error`, `depth_error`, `horizontal_error`) and its flag (`has_mag_error`, `has_depth_error`, `has_horizontal_error`): | | |
+| | · value and flag not NULL | 0 NULLs | a missing value that was not filled |
+| | · value not negative | 0 negative | impossible uncertainties |
+| | · value is 0 when the flag is false | 0 rows | a filled 0 and a real value mixed up |
+| | · missing rate (flag = false) | ≤ 10% | the source stops reporting quality data (today: 5.94%, 0.00%, 6.31%) |
+| 34 | `status` is `reviewed` or `automatic` | 0 other values | unknown categories |
+| 35 | `event_time` between 2000-01-01 and now | 0 outside | broken timestamps (future or wrong century) |
+| 36 | `usgs_updated_at` not before `event_time` | 0 rows | swapped or broken timestamps |
 
 ## 2. Post-load checks (SQL)
 
@@ -40,8 +43,8 @@ Run inside the load transaction; also runnable on their own in pgAdmin (open `sq
 | 1 | Fact rows loaded | > 0 | an empty load |
 | 2 | `event_id` unique (primary key) | 0 duplicates | duplicate earthquakes |
 | 3–6 | Every fact row has its `dim_date`, `dim_region`, `dim_mag_type`, `dim_network` row (LEFT JOIN … IS NULL) | 0 orphans each | broken foreign keys |
-| 7 | No NULL in required fact columns | 0 rows | incomplete rows |
-| 8 | NULL rate of each error column | ≤ 10% | missing quality data |
+| 7 | No NULL in any fact column, error columns and `has_*` flags included | 0 rows | incomplete rows |
+| 8 | Missing rate of each error column (`has_*` = false) | ≤ 10% | missing quality data |
 | 9–12 | Latitude, longitude, magnitude, depth in range | 0 outside | impossible values |
 | 13 | `depth_class` and `mag_band` agree with `depth_km` and `magnitude` | 0 mismatches | a bug in the derived columns |
 | 14 | `date_key` = UTC date of `event_time` | 0 mismatches | time-zone or date-key bugs |
@@ -51,11 +54,41 @@ Rows that are *meant* to disappear between raw and clean are accounted for in `a
 
 ## 3. Database constraints (last line of defence)
 
-Primary keys on all five tables, foreign keys from the fact to the four dimensions, `UNIQUE` on dimension names, `NOT NULL` on required columns, and `CHECK` constraints on latitude, longitude, depth, magnitude, error columns, `depth_class`, `mag_band`, `status` and `region_type`.
+Primary keys on all five tables, foreign keys from the fact to the four dimensions, `UNIQUE` on dimension names, `NOT NULL` on every fact column, and `CHECK` constraints on latitude, longitude, depth, magnitude, error columns, `depth_class`, `mag_band`, `status` and `region_type`. Three more `CHECK` constraints tie each error column to its flag: `has_mag_error OR mag_error = 0` (and the same for depth and horizontal error).
+
+## Missing values: no NULL in the analytics tables
+
+USGS does not report every measurement error (`mag_error` 5.94% of events, `horizontal_error` 6.31%, `depth_error` 1 event). The analytics tables never store NULL for them. The cleaning rule *handle missing values* does two things for each error column:
+
+1. adds a true/false flag: `has_mag_error` is **true** when USGS reported the value, **false** when it did not;
+2. fills the missing value with **0**.
+
+| `mag_error` | `has_mag_error` | Meaning |
+|---|---|---|
+| 0.12 | true | USGS reported a magnitude error of 0.12 |
+| 0 | false | USGS did not report it; the 0 is a filler, not "no error" |
+
+Any analysis of the error columns must filter on the flag first, e.g. `avg(mag_error) FILTER (WHERE has_mag_error)`; without the filter the fillers would pull the average down. Required columns are never filled: a missing one stops the run. The raw layer (`raw_data.earthquakes`) keeps the data exactly as received, so empty fields stay empty there.
 
 ## 4. Test runs (logs)
 
-All runs on 2026-11-23, from `logs/` (shortened: "…" replaces repeated PASS lines).
+### Run of 2026-12-02 in Kestra, after the "no NULL" change
+
+```
+06:27:53 UTC | INFO | clean 5. handle missing values (optional columns: 0 + has_* flag): 54034 -> 54034 rows (affected 3727) | rows with a missing optional error value: filled with 0, flag set to false
+06:27:53 UTC | INFO | pre-load check PASS clean: mag_error and has_mag_error not null | threshold: 0 nulls | actual: 0
+06:27:53 UTC | INFO | pre-load check PASS clean: mag_error is 0 when has_mag_error is false | threshold: 0 rows | actual: 0
+06:27:53 UTC | INFO | pre-load check PASS clean: mag_error missing rate (has_mag_error = false) | threshold: <= 10.0% | actual: 5.94%
+…
+06:27:53 UTC | INFO | pre-load checks: 36 passed, 0 failed
+06:28:04 UTC | INFO | post-load check PASS no NULL in any fact column (error columns and flags included) | threshold: 0 rows | actual: 0
+06:28:04 UTC | INFO | post-load check PASS missing rate of each error column (has_* = false) | threshold: <= 10% | actual: 6.31%
+06:28:04 UTC | INFO | post-load checks: 15 passed, 0 failed
+```
+
+A count over every column of `analytics.fact_earthquake` (54,034 rows) found 0 NULLs.
+
+The runs below are from 2026-11-23, before this change, when the error columns were still NULL and there were 30 pre-load checks (shortened: "…" replaces repeated PASS lines).
 
 ### Pass: normal run
 
