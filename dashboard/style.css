@@ -1,0 +1,111 @@
+/* Global Earthquake Dashboard: same identity as the project presentation.
+   Ink background, magma accent (seismic energy), amber and sea blue for depth classes.
+   Fonts ship with the dashboard (static/fonts, SIL Open Font License), so it works without internet. */
+@font-face { font-family: 'Space Grotesk'; font-style: normal; font-weight: 300 700; font-display: swap;
+  src: url('/app/static/fonts/SpaceGrotesk-latin.woff2') format('woff2'); }
+@font-face { font-family: 'Inter'; font-style: normal; font-weight: 100 900; font-display: swap;
+  src: url('/app/static/fonts/Inter-latin.woff2') format('woff2'); }
+
+:root {
+  --ink: #10151C;
+  --card: #1A222D;
+  --card-2: #212B38;
+  --line: #2A3442;
+  --text: #F3F0EA;
+  --muted: #9AA8B8;
+  --magma: #D9532A;
+  --amber: #F2A541;
+  --sea: #2B7FA8;
+  --ok: #3FA36B;
+  --head: 'Space Grotesk', 'Segoe UI', Arial, sans-serif;
+  --body: 'Inter', 'Segoe UI', Arial, sans-serif;
+}
+
+/* ---------- page frame ---------- */
+.block-container { padding-top: 1.2rem; padding-bottom: 4rem; max-width: 1520px; }
+[data-testid="stHeader"] { background: transparent; }
+[data-testid="stDecoration"], footer { display: none; }
+[data-testid="stSidebar"] { background: #141B24; border-right: 1px solid var(--line); }
+
+/* ---------- hero ---------- */
+.hero { position: relative; overflow: hidden; border-radius: 22px; padding: 30px 36px 28px;
+  background: radial-gradient(1200px 300px at 85% -40%, rgba(217,83,42,.22), transparent 60%),
+              linear-gradient(135deg, #18202B 0%, #121921 100%);
+  border: 1px solid var(--line); margin-bottom: 18px; }
+.hero svg.trace { position: absolute; right: 30px; top: 40px; width: 300px; height: 110px; opacity: .65; }
+.hero .eyebrow { font-family: var(--body); font-size: 13px; font-weight: 600; letter-spacing: 2.5px;
+  color: var(--magma); margin: 0 0 6px; }
+.hero h1 { font-family: var(--head); font-size: 42px; font-weight: 700; line-height: 1.08; color: var(--text);
+  margin: 0; padding: 0; max-width: 700px; text-wrap: balance; }
+.hero .lede { font-family: var(--body); font-size: 17px; color: var(--muted); margin: 10px 0 16px; max-width: 760px; }
+.chips { display: flex; flex-wrap: wrap; gap: 10px; }
+.chip { font-family: var(--body); font-size: 13px; font-weight: 600; color: var(--text); background: rgba(255,255,255,.06);
+  border: 1px solid var(--line); border-radius: 999px; padding: 5px 14px; }
+.chip .dot { display: inline-block; width: 8px; height: 8px; border-radius: 4px; margin-right: 7px; vertical-align: 1px; }
+
+/* ---------- KPI cards ---------- */
+.kpis { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 14px; margin: 4px 0 22px; }
+.kpi { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 18px 20px 16px;
+  position: relative; overflow: hidden; }
+.kpi::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--accent, var(--muted)); }
+.kpi .label { font-family: var(--body); font-size: 12.5px; font-weight: 600; letter-spacing: 1.6px; text-transform: uppercase;
+  color: var(--muted); margin: 0; }
+.kpi .value { font-family: var(--head); font-size: 38px; font-weight: 700; line-height: 1.1; color: var(--text); margin: 8px 0 4px; }
+.kpi .meta { font-family: var(--body); font-size: 13.5px; color: var(--muted); margin: 0; line-height: 1.4; }
+.kpi .up { color: #F08A63; font-weight: 700; }
+.kpi .down { color: #6FB6DA; font-weight: 700; }
+@media (max-width: 1100px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* ---------- tabs ---------- */
+.stTabs [data-baseweb="tab-list"] { gap: 6px; border-bottom: 1px solid var(--line); }
+.stTabs [data-baseweb="tab"] { height: 46px; padding: 0 18px; border-radius: 10px 10px 0 0; }
+.stTabs [data-baseweb="tab"] p { font-family: var(--head); font-size: 17px; font-weight: 600; }
+.stTabs [aria-selected="true"] { background: var(--card); }
+.stTabs [data-baseweb="tab-highlight"] { background: var(--magma); height: 3px; }
+
+/* ---------- section headings ---------- */
+.sec { margin: 18px 0 10px; }
+.sec .q { font-family: var(--body); font-size: 12.5px; font-weight: 700; letter-spacing: 2.2px; color: var(--magma); margin: 0 0 4px; }
+.sec h2 { font-family: var(--head); font-size: 28px; font-weight: 700; color: var(--text); margin: 0; padding: 0; line-height: 1.2; }
+.sec .sub { font-family: var(--body); font-size: 15px; color: var(--muted); margin: 6px 0 0; }
+
+/* ---------- finding / note cards ---------- */
+.find { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 18px 20px; margin-bottom: 14px; }
+.find .tag { font-family: var(--body); font-size: 12px; font-weight: 700; letter-spacing: 2px; color: var(--c, var(--magma)); margin: 0; }
+.find .big { font-family: var(--head); font-size: 34px; font-weight: 700; color: var(--text); margin: 6px 0 2px; line-height: 1.1; }
+.find .txt { font-family: var(--body); font-size: 14.5px; color: var(--muted); margin: 0; line-height: 1.5; }
+.find .txt b { color: var(--text); font-weight: 600; }
+.note { background: rgba(43,127,168,.10); border: 1px solid rgba(43,127,168,.35); border-radius: 14px; padding: 14px 16px;
+  font-family: var(--body); font-size: 14.5px; color: #CFE2EC; line-height: 1.5; margin: 6px 0 12px; }
+.note b { color: var(--text); }
+.note.warm { background: rgba(217,83,42,.10); border-color: rgba(217,83,42,.40); color: #F5D2C4; }
+
+/* ---------- "the data" tab ---------- */
+.flow { display: flex; align-items: stretch; gap: 10px; margin: 8px 0 18px; flex-wrap: wrap; }
+.flow .step { flex: 1 1 150px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; }
+.flow .step.hot { border-color: rgba(217,83,42,.6); background: linear-gradient(180deg, rgba(217,83,42,.14), var(--card)); }
+.flow .step .k { font-family: var(--body); font-size: 12px; font-weight: 700; letter-spacing: 1.6px; color: var(--muted); margin: 0; text-transform: uppercase; }
+.flow .step .v { font-family: var(--head); font-size: 26px; font-weight: 700; color: var(--text); margin: 4px 0 2px; }
+.flow .step .d { font-family: var(--body); font-size: 13px; color: var(--muted); margin: 0; line-height: 1.4; }
+.flow .arrow { align-self: center; color: var(--muted); font-size: 22px; }
+.bar-row { margin: 8px 0 12px; }
+.bar-row .lab { display: flex; justify-content: space-between; font-family: var(--body); font-size: 14px; color: var(--text); margin-bottom: 5px; }
+.bar-row .lab span { color: var(--muted); }
+.bar-row .track { height: 10px; border-radius: 5px; background: var(--card-2); overflow: hidden; }
+.bar-row .fill { height: 100%; border-radius: 5px; background: var(--amber); }
+
+/* ---------- sidebar and captions (p.class beats Streamlit's own paragraph style) ---------- */
+.stMarkdown p.side-title { font-family: var(--head); font-size: 24px; font-weight: 700; color: var(--text); margin: 0 0 2px; }
+.stMarkdown p.side-sub { font-family: var(--body); font-size: 13.5px; color: var(--muted); margin: 0 0 6px; }
+.stMarkdown p.side-foot { font-family: var(--body); font-size: 13px; color: var(--muted); line-height: 1.6; }
+
+/* ---------- tables ---------- */
+table.tbl { width: 100%; border-collapse: separate; border-spacing: 0; font-family: var(--body); font-size: 14.5px;
+  background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; margin: 6px 0 14px; }
+table.tbl th { text-align: left; font-size: 12px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase;
+  color: var(--muted); background: var(--card-2); padding: 12px 16px; border: none; }
+table.tbl td { color: var(--text); padding: 11px 16px; border: none; border-top: 1px solid var(--line); }
+table.tbl tr:hover td { background: rgba(255,255,255,.03); }
+table.tbl .num { text-align: right; font-variant-numeric: tabular-nums; }
+table.tbl .mag { display: inline-block; font-family: var(--head); font-weight: 700; color: #fff; background: var(--magma);
+  border-radius: 8px; padding: 2px 9px; font-size: 14px; }

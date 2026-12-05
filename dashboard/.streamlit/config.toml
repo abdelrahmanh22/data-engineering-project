@@ -1,0 +1,20 @@
+# Streamlit settings for the dashboard container.
+[server]
+headless = true
+port = 8501
+address = "0.0.0.0"
+enableStaticServing = true        # serves dashboard/static/ (the offline world map) at /app/static/
+fileWatcherType = "none"
+
+[browser]
+gatherUsageStats = false          # no usage data sent to Streamlit
+
+[client]
+toolbarMode = "viewer"            # no developer menu on the page
+
+[theme]                           # same colours as the project presentation
+base = "dark"
+primaryColor = "#D9532A"
+backgroundColor = "#10151C"
+secondaryBackgroundColor = "#1A222D"
+textColor = "#F3F0EA"

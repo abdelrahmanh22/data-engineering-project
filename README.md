@@ -22,9 +22,10 @@ The full proposal is in [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf); 
 ├── scripts/           # ingest.py (Phase 2); transform.py, cleaning.py, quality.py (Phase 3); Dockerfile
 ├── sql/               # 01-02 raw layer, 03-05 star schema / views / JOIN queries, quality_checks.sql
 │   └── tests/         # bad-data scenarios for the quality checks
-├── tests/             # pytest unit tests for the cleaning rules and checks
+├── tests/             # pytest unit tests: cleaning rules and checks, dashboard calculations
 ├── flows/             # main_pipeline.yaml: the Kestra flow (Phase 4)
 ├── kestra/            # Dockerfile of our Kestra image (slim + 2 plugins)
+├── dashboard/         # Streamlit dashboard (Phase 5): app.py, charts.py, metrics.py, data.py, Dockerfile
 ├── logs/              # run logs (created on the first run, git-ignored)
 ├── DATA_QUALITY.md    # every quality rule, threshold, failure behaviour and test log
 ├── docker-compose.yml
@@ -40,6 +41,7 @@ The full proposal is in [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf); 
 | 2. Ingestion | Done | [`docs/PHASE2_INGESTION.md`](docs/PHASE2_INGESTION.md) |
 | 3. Cleaning, modeling & data quality | Done | [`docs/phase3_notes.md`](docs/phase3_notes.md), [`DATA_QUALITY.md`](DATA_QUALITY.md) |
 | 4. Orchestration with Kestra | Done | [`docs/phase4_notes.md`](docs/phase4_notes.md) |
+| 5. Dashboard | Done | [`docs/phase5_notes.md`](docs/phase5_notes.md) |
 
 ## Run it
 
@@ -134,6 +136,26 @@ If a task fails, its bar turns red and the tasks after it do not run; filter the
 
 Kestra loads the flow from `flows/` when it starts: after editing the flow, run `docker compose restart kestra`. Flow structure, scheduling, idempotency and screenshots: [`docs/phase4_notes.md`](docs/phase4_notes.md).
 
+## Dashboard (Phase 5)
+
+The dashboard starts with `docker compose up -d`. Open **<http://localhost:8501>** (no login).
+
+![Dashboard overview](docs/images/phase5/1_overview.png)
+
+- **Overview:** world map of the earthquakes (colour = depth, size = magnitude) and the key finding for each question.
+- **Where · How deep · When:** one tab per project question. **The data:** what the pipeline did before any chart was drawn.
+- The sidebar filters (year, magnitude, depth, regions) apply to every number and chart. Picking a region zooms the map to it.
+- It reads the database read-only and works without internet (map outline and fonts ship with it).
+- After a Kestra run, press **Reload data** in the sidebar (otherwise data is cached for 10 minutes).
+
+After editing the dashboard: `docker compose up -d --build dashboard`. Unit tests for its calculations:
+
+```bash
+docker compose run --rm --no-deps -v ./tests:/app/tests --entrypoint python dashboard -m pytest tests/test_dashboard_metrics.py -q
+```
+
+Design, data source and screenshots of every tab: [`docs/phase5_notes.md`](docs/phase5_notes.md).
+
 ## Stop it
 
 ```bash
@@ -147,6 +169,8 @@ docker compose down -v     # stops containers AND deletes all data
 |---|---|
 | `port is already allocated` on 5432 | A local PostgreSQL is running. Stop it, or set `POSTGRES_PORT=5433` in `.env` |
 | pgAdmin cannot connect | Host name must be `postgres`, not `localhost` |
+| Dashboard says it cannot read the data | Run `main_pipeline` once in Kestra, then press **Reload data**; check `docker compose logs dashboard` |
+| Port 8501 is taken | Set `DASHBOARD_PORT=8502` in `.env` and open <http://localhost:8502> |
 | pgAdmin login fails after changing `.env` | The first login is stored in the volume; run `docker compose down -v` and start again |
 | `could not translate host name "postgres"` when running `python scripts/ingest.py` | Run it through Docker (`docker compose run --rm ingest`); the name `postgres` only exists on the Docker network |
 | Transform prints `PIPELINE STOPPED` | A quality check failed: the ERROR lines above it name the check, its threshold and the actual value; see [`DATA_QUALITY.md`](DATA_QUALITY.md). If you ran a file from `sql/tests/`, run its undo step |
