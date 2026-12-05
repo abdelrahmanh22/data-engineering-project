@@ -67,3 +67,28 @@ SELECT r.region_name,
 FROM grid g
 JOIN analytics.dim_region r ON r.region_key = g.region_key
 LEFT JOIN grid prev ON prev.region_key = g.region_key AND prev.year = g.year - 1 AND prev.month = g.month;
+
+-- Dashboard (Phase 5): one row per clean earthquake with the dimension names, so the dashboard
+-- reads one view instead of repeating the JOINs. The dashboard filters and aggregates it with
+-- the same rules as the three views above (regional comparisons at magnitude 4.5+).
+CREATE OR REPLACE VIEW analytics.vw_dashboard_events AS
+SELECT f.event_id,
+       f.event_time,
+       d.full_date,
+       d.year,
+       d.month,
+       f.latitude,
+       f.longitude,
+       f.depth_km,
+       f.magnitude,
+       f.depth_class,
+       f.mag_band,
+       f.status,
+       f.place,
+       r.region_name,
+       r.region_type,
+       n.network_code
+FROM analytics.fact_earthquake f
+JOIN analytics.dim_date d    ON d.date_key = f.date_key
+JOIN analytics.dim_region r  ON r.region_key = f.region_key
+JOIN analytics.dim_network n ON n.network_key = f.network_key;

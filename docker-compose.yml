@@ -1,6 +1,7 @@
 # Earthquake data pipeline: PostgreSQL + pgAdmin (Phase 1), ingestion (Phase 2),
-# cleaning/loading (Phase 3) and Kestra orchestration (Phase 4).
+# cleaning/loading (Phase 3), Kestra orchestration (Phase 4) and the dashboard (Phase 5).
 # Start everything:  docker compose up -d        Stop: docker compose down
+# Dashboard:         http://localhost:8501
 # Kestra UI:         http://localhost:8080        pgAdmin: http://localhost:5050
 # Run a step by hand: docker compose run --rm ingest    /    docker compose run --rm transform
 # Values like ${POSTGRES_USER} are read from the .env file in this folder.
@@ -171,6 +172,27 @@ services:
         condition: service_healthy
       pipeline-image:
         condition: service_completed_successfully
+
+  # ---------------------------------------------------------------- dashboard (Phase 5)
+
+  dashboard:                               # Streamlit dashboard on the analytics views
+    build: ./dashboard
+    image: eq_dashboard
+    container_name: eq_dashboard
+    restart: unless-stopped
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"     # open http://localhost:8501
+    environment:                           # same database as the pipeline; the app opens
+      PGHOST: postgres                     # every session read-only
+      PGPORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    networks:
+      - pipeline
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:                                   # survive "docker compose down"; "down -v" deletes them
   pgdata:
