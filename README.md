@@ -9,7 +9,8 @@ An end-to-end data pipeline over the [USGS earthquake catalog](https://earthquak
 
 The full proposal is in [`docs/Phase1_Proposal.pdf`](docs/Phase1_Proposal.pdf); column definitions are in [`docs/data_dictionary.md`](docs/data_dictionary.md); the storage decision, bonus plan and known risks are in [`docs/ROADMAP.md`](docs/ROADMAP.md).
 
-**Presentation (Phases 1–4):** [PDF](docs/presentation/Earthquake_Pipeline_Presentation.pdf) · [PowerPoint](docs/presentation/Earthquake_Pipeline_Presentation.pptx), 19 slides with speaker notes.
+**Final presentation (non-technical, Phase 5):** [PDF](docs/presentation/Final_Presentation_When_the_Earth_Shakes.pdf) · [PowerPoint](docs/presentation/Final_Presentation_When_the_Earth_Shakes.pptx), 15 slides with speaker notes, one part per team member.  
+**Technical presentation (Phases 1–4):** [PDF](docs/presentation/Earthquake_Pipeline_Presentation.pdf) · [PowerPoint](docs/presentation/Earthquake_Pipeline_Presentation.pptx), 19 slides with speaker notes.
 
 ## Architecture
 
